@@ -4,19 +4,21 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>{% block titulo %}{{ ajustes.titulo }}{% endblock %}</title>
-<link rel="icon" href="{{ url_for('static', filename='logo.svg') }}" type="image/svg+xml">
-<link rel="alternate icon" href="{{ url_for('static', filename='favicon.ico') }}">
-<link rel="apple-touch-icon" href="{{ url_for('static', filename='icono-180.png') }}">
+<link rel="icon" href="{{ estatico('logo.svg') }}" type="image/svg+xml">
+<link rel="alternate icon" href="{{ estatico('favicon.ico') }}">
+<link rel="apple-touch-icon" href="{{ estatico('icono-180.png') }}">
 <meta name="theme-color" content="#f4f5f6" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#111315" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Vidalibre">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="format-detection" content="telephone=no">
-<link rel="manifest" href="{{ url_for('static', filename='manifiesto.json') }}">
+<link rel="manifest" href="{{ estatico('manifiesto.json') }}">
 <link rel="search" type="application/opensearchdescription+xml" title="{{ nombre_app }}"
       href="{{ url_for('opds.buscador') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='estilo.css') }}?v={{ version }}">
+<link rel="stylesheet" href="{{ estatico('fuentes.css') }}">
+<link rel="stylesheet" href="{{ estatico('estilo.css') }}">
 <!-- El tema elegido se aplica ANTES de pintar: si no, la página parpadea en
      blanco un instante al cargar y queda feísimo en el móvil. -->
 <script>
@@ -26,37 +28,62 @@
   } catch (e) {}
 </script>
 </head>
-<body>
-<header class="cabecera">
+{% set destinos = [
+  ('Biblioteca', 'libros', url_for('paginas.inicio'), seccion == 'biblioteca'),
+  ('Estantes', 'estantes', url_for('paginas.estantes', tipo='autores'), request.endpoint == 'paginas.estantes'),
+  ('Lecturas', 'marcapaginas', url_for('lecturas.panel'), seccion == 'lecturas' and request.blueprint == 'lecturas'),
+  ('Cuaderno', 'notas', url_for('notas.cuaderno'), request.endpoint == 'notas.cuaderno'),
+  ('Estadísticas', 'graficas', url_for('notas.estadisticas'), request.endpoint == 'notas.estadisticas'),
+  ('Añadir libros', 'mas', url_for('paginas.subir'), request.endpoint == 'paginas.subir'),
+  ('Descubrir', 'descubrir', url_for('paginas.descubrir'), request.endpoint == 'paginas.descubrir'),
+  ('Convertir', 'convertir', url_for('paginas.convertir_en_bloque'), request.endpoint == 'paginas.convertir_en_bloque'),
+  ('Revisión', 'revision', url_for('paginas.revision'), request.endpoint == 'paginas.revision'),
+  ('Mi lector', 'lector', url_for('paginas.aparato'), request.endpoint in ('paginas.aparato', 'paginas.sincronizar')),
+  ('Trabajos', 'trabajos', url_for('paginas.trabajos'), request.endpoint == 'paginas.trabajos'),
+] %}
+{% macro destino(d, corto=none) %}
+<a href="{{ d[2] }}" {% if d[3] %}class="activo" aria-current="page"{% endif %}>
+  {{ icono(d[1]) }}<span>{{ corto or d[0] }}</span>
+  {%- if d[0] == 'Trabajos' and trabajos_activos %}<span class="punto" title="{{ trabajos_activos }} en marcha"></span>{% endif %}</a>
+{% endmacro %}
+<body data-raiz="{{ url_for('paginas.inicio') }}" data-buscar="{{ url_for('paginas.api_buscar') }}"
+      data-sw="{{ url_for('paginas.obrero') }}">
+<a class="saltar" href="#contenido">Ir al contenido</a>
+
+<aside class="lateral">
   <a class="marca" href="{{ url_for('paginas.inicio') }}">
-    <img src="{{ url_for('static', filename='logo.svg') }}" alt="" width="38" height="38">
+    <img src="{{ estatico('logo.svg') }}" alt="" width="36" height="36">
     <span>
       <strong>{{ ajustes.titulo }}</strong>
       <small>{% if ajustes.modo == 'local' %}en este ordenador{% else %}biblioteca de casa{% endif %}</small>
     </span>
   </a>
-
-  <form class="buscador" action="{{ url_for('paginas.inicio') }}" method="get" role="search">
-    <input type="search" name="q" placeholder="Buscar por título, autor, serie, etiqueta…"
-           value="{{ request.args.get('q', '') }}" autocomplete="off">
-    <button type="submit" aria-label="Buscar">Buscar</button>
-  </form>
-
-  <nav class="menu">
-    <a href="{{ url_for('paginas.inicio') }}" {% if seccion == 'biblioteca' %}class="activo"{% endif %}>
-      <i aria-hidden="true">📚</i><span>Biblioteca</span></a>
-    <a href="{{ url_for('lecturas.panel') }}" {% if seccion == 'lecturas' %}class="activo"{% endif %}>
-      <i aria-hidden="true">🔖</i><span>Lecturas</span></a>
-    <a href="{{ url_for('paginas.estantes', tipo='autores') }}" {% if request.endpoint == 'paginas.estantes' %}class="activo"{% endif %}>
-      <i aria-hidden="true">🗂️</i><span>Estantes</span></a>
-    <a href="{{ url_for('paginas.subir') }}" {% if request.endpoint == 'paginas.subir' %}class="activo"{% endif %}>
-      <i aria-hidden="true">➕</i><span>Añadir</span></a>
-    <a href="{{ url_for('paginas.aparato') }}" {% if request.endpoint == 'paginas.aparato' %}class="activo"{% endif %}>
-      <i aria-hidden="true">📖</i><span>Mi lector</span></a>
-    <a href="{{ url_for('paginas.trabajos') }}" {% if request.endpoint == 'paginas.trabajos' %}class="activo"{% endif %}>
-      <i aria-hidden="true">⏳</i><span>Trabajos</span>{% if trabajos_activos %}<span class="punto" title="{{ trabajos_activos }} en marcha"></span>{% endif %}</a>
-    <button type="button" class="suave" id="cambia-tema" title="Claro / oscuro" aria-label="Cambiar entre claro y oscuro">◐</button>
+  <nav aria-label="Principal">
+    {% for grupo, desde, hasta in [('Leer', 0, 2), ('Tu lectura', 2, 5), ('Libros nuevos', 5, 7), ('Taller', 7, 11)] %}
+    <p>{{ grupo }}</p>
+    {% for d in destinos[desde:hasta] %}{{ destino(d) }}{% endfor %}
+    {% endfor %}
   </nav>
+  <a class="version" href="{{ url_for('paginas.acerca') }}">{{ nombre_app }} {{ version }}</a>
+</aside>
+
+<div class="lienzo">
+<header class="cabecera">
+  <a class="marca" href="{{ url_for('paginas.inicio') }}" aria-label="Inicio">
+    <img src="{{ estatico('logo.svg') }}" alt="" width="34" height="34">
+  </a>
+  <form class="buscador" action="{{ url_for('paginas.inicio') }}" method="get" role="search">
+    {{ icono('buscar') }}
+    <input type="search" name="q" id="buscador" placeholder="Título, autor, serie, etiqueta…"
+           value="{{ request.args.get('q', '') }}" autocomplete="off" aria-label="Buscar en la biblioteca"
+           role="combobox" aria-expanded="false" aria-controls="sugerencias" aria-autocomplete="list">
+    <kbd aria-hidden="true">Ctrl K</kbd>
+    <div class="sugerencias" id="sugerencias" role="listbox" aria-label="Resultados" hidden></div>
+  </form>
+  <a class="redondo" href="{{ url_for('paginas.sorpresa') }}" title="Sorpréndeme: un libro al azar sin leer" aria-label="Sorpréndeme">{{ icono('dado') }}</a>
+  <button type="button" class="redondo" id="cambia-tema" title="Claro / oscuro" aria-label="Cambiar entre claro y oscuro">
+    <span class="para-auto">{{ icono('auto') }}</span><span class="para-claro">{{ icono('sol') }}</span><span class="para-oscuro">{{ icono('luna') }}</span>
+  </button>
 </header>
 
 {% if not escribe_catalogo %}
@@ -73,7 +100,7 @@
 
 {% with mensajes = get_flashed_messages(with_categories=true) %}
   {% if mensajes %}
-  <div class="avisos">
+  <div class="avisos" role="status">
     {% for categoria, texto in mensajes %}
       <p class="aviso {{ categoria }}">{{ texto }}</p>
     {% endfor %}
@@ -81,14 +108,23 @@
   {% endif %}
 {% endwith %}
 
-<main>{% block contenido %}{% endblock %}</main>
+<main id="contenido">{% block contenido %}{% endblock %}</main>
 
 <footer class="pie">
   <a href="{{ url_for('paginas.acerca') }}">{{ nombre_app }} {{ version }}</a> ·
   <a href="{{ url_for('opds.raiz') }}">catálogo OPDS</a> ·
   biblioteca en <code>{{ ajustes.biblioteca }}</code>
 </footer>
-<script src="{{ url_for('static', filename='vidalibre.js') }}?v={{ version }}"></script>
+</div>
+
+<nav class="barra-movil" aria-label="Principal">
+  {{ destino(destinos[0]) }}{{ destino(destinos[2]) }}{{ destino(destinos[5], 'Añadir') }}{{ destino(destinos[1]) }}
+  <details class="hoja">
+    <summary>{{ icono('puntos') }}<span>Más</span>{% if trabajos_activos %}<span class="punto"></span>{% endif %}</summary>
+    <div>{% for i in [3, 4, 6, 7, 8, 9, 10] %}{{ destino(destinos[i]) }}{% endfor %}</div>
+  </details>
+</nav>
+<script src="{{ estatico('vidalibre.js') }}"></script>
 {% block guion %}{% endblock %}
 </body>
 </html>

@@ -1,28 +1,34 @@
 {% extends "base.html" %}
-{% from "_rejilla.html" import carrusel %}
+{% from "_rejilla.html" import carrusel with context %}
+{% from "_anotaciones.html" import lista_anotaciones with context %}
 {% block titulo %}{{ libro.titulo }} — {{ ajustes.titulo }}{% endblock %}
 {% block contenido %}
+{% if request.args.get('sorpresa') %}
+<p class="otra-sorpresa">¿Y este? <a class="boton" href="{{ url_for('paginas.sorpresa') }}">{{ icono('dado') }} Otro al azar</a></p>
+{% endif %}
 <article class="ficha">
+  <img class="ambiente" src="{{ portada_url(libro, mini=true) }}" alt="" aria-hidden="true">
   <div class="ficha-portada">
-    <span class="cubierta">
-      <img src="{{ portada_url(libro) }}" alt="Portada de {{ libro.titulo }}">
-      {% if lectura and lectura.fraccion > 0.01 %}
-      <span class="leido"><i style="width: {{ (lectura.fraccion * 100) | round | int }}%"></i></span>
-      {% endif %}
-    </span>
+    <a class="cubierta" href="{{ portada_url(libro) }}" title="Ver la portada entera">
+      <img src="{{ portada_url(libro, ancho=2) }}" alt="Portada de {{ libro.titulo }}">
+    </a>
+    {% if lectura and lectura.fraccion > 0.01 %}
+    <div class="avance"><span class="progreso"><i style="transform: scaleX({{ lectura.fraccion | round(3) }})"></i></span>
+      <b>{{ (lectura.fraccion * 100) | round | int }} %</b></div>
+    {% endif %}
     <div class="descargas">
       <a class="boton principal grande" href="{{ url_for('lector.leer', id_libro=libro.id) }}">
+        {{ icono('libro-abierto') }}
         {% if 'EPUB' in libro.formatos %}
           {{ 'Seguir leyendo' if lectura and lectura.fraccion > 0.01 else 'Leer' }}
-          {% if lectura and lectura.fraccion > 0.01 %}<small>{{ (lectura.fraccion * 100) | round | int }}%</small>{% endif %}
         {% elif 'PDF' in libro.formatos %}Abrir el PDF
         {% else %}Preparar para leer{% endif %}
       </a>
       {% for fichero in libro.ficheros %}
         <a class="boton{% if not en_disco.get(fichero.formato) %} roto{% endif %}"
            href="{{ url_for('paginas.descargar', id_libro=libro.id, formato=fichero.formato|lower) }}">
-          Descargar {{ fichero.formato }} <small>{{ fichero.tamano | tamano }}</small>
-          {% if candados.get(fichero.formato, {}).protegido %}<i class="candado" title="Con DRM">🔒</i>{% endif %}
+          {{ icono('bajar') }} {{ fichero.formato }} <small>{{ fichero.tamano | tamano }}</small>
+          {% if candados.get(fichero.formato, {}).protegido %}<span class="candado" title="Con DRM">{{ icono('candado') }}</span>{% endif %}
         </a>
       {% else %}
         <p class="vacio">Este libro no tiene ningún fichero.</p>
@@ -39,10 +45,10 @@
     </p>
 
     <ul class="apuntes-ficha">
-      {% if libro.publicado %}<li><span>Publicado</span><strong>{{ libro.publicado | fecha('%Y') }}</strong></li>{% endif %}
+      {% if libro.publicado | fecha %}<li><span>Publicado</span><strong>{{ libro.publicado | fecha('%Y') }}</strong></li>{% endif %}
       {% if libro.serie %}
       <li><span>Serie</span><strong><a href="{{ url_for('paginas.inicio', serie=libro.serie) }}">{{ libro.serie }}</a>
-        nº {{ libro.indice_serie | round(1) }}</strong></li>
+        nº {{ indice_de_serie(libro) }}</strong></li>
       {% endif %}
       {% if libro.editorial %}
       <li><span>Editorial</span><strong><a href="{{ url_for('paginas.inicio', editorial=libro.editorial) }}">{{ libro.editorial }}</a></strong></li>
@@ -78,9 +84,17 @@
       {% endif %}
     </section>
 
+    {% if mi_lectura and mi_lectura.anotaciones %}
+    <details class="mas" {% if mi_lectura.anotaciones | length <= 4 %}open{% endif %}>
+      <summary>Subrayados y marcadores ({{ mi_lectura.anotaciones | length }})</summary>
+      {{ lista_anotaciones(mi_lectura.anotaciones) }}
+      <p><a class="boton pequeno" href="{{ url_for('notas.exportar', libro=libro.id) }}">{{ icono('bajar') }} Descargar en Markdown</a></p>
+    </details>
+    {% endif %}
+
     {% set protegidos = candados.values() | selectattr('protegido') | list %}
     {% if protegidos %}
-    <p class="aviso atencion">🔒 <b>Este libro viene con candado ({{ protegidos[0].tipo }}).</b>
+    <p class="aviso atencion">{{ icono('candado') }} <b>Este libro viene con candado ({{ protegidos[0].tipo }}).</b>
       {{ protegidos[0].detalle }} No se puede convertir ni leer aquí, y quitar esa protección no es
       legal aunque el libro sea tuyo.</p>
     {% endif %}
@@ -90,8 +104,8 @@
     {% endif %}
 
     <div class="acciones">
-      <a class="boton principal" href="{{ url_for('paginas.editar', id_libro=libro.id) }}">Editar propiedades</a>
-      <a class="boton" href="{{ url_for('paginas.ficha_online', id_libro=libro.id) }}">Completar la ficha desde internet</a>
+      <a class="boton" href="{{ url_for('paginas.editar', id_libro=libro.id) }}">{{ icono('editar') }} Editar</a>
+      <a class="boton" href="{{ url_for('paginas.ficha_online', id_libro=libro.id) }}">{{ icono('descubrir') }} Completar desde internet</a>
 
       <form method="post" action="{{ url_for('paginas.convertir', id_libro=libro.id) }}" class="en-linea">
         <select name="formato">
@@ -121,21 +135,10 @@
         <button>Enviar al lector</button>
       </form>
       {% endif %}
-
-      <form method="post" action="{{ url_for('paginas.accion', id_libro=libro.id, nombre='portada-del-fichero') }}">
-        <button class="suave">Sacar la portada del libro</button>
-      </form>
-      <form method="post" action="{{ url_for('paginas.accion', id_libro=libro.id, nombre='incrustar') }}">
-        <button class="suave" title="Escribe título, autor y portada dentro de los ficheros">Grabar datos en los ficheros</button>
-      </form>
-      <form method="post" action="{{ url_for('paginas.accion', id_libro=libro.id, nombre='borrar') }}"
-            data-confirmar="Se borra «{{ libro.titulo }}» entero, con sus ficheros. ¿Seguro?">
-        <button class="peligro">Borrar el libro</button>
-      </form>
     </div>
 
     <details class="mas">
-      <summary>Más ficheros de este libro</summary>
+      <summary>Ficheros y mantenimiento</summary>
       <form method="post" enctype="multipart/form-data"
             action="{{ url_for('paginas.accion', id_libro=libro.id, nombre='anadir-formato') }}" class="en-linea">
         <input type="file" name="fichero" required>
@@ -156,6 +159,18 @@
         </li>
         {% endfor %}
       </ul>
+      <div class="acciones">
+      <form method="post" action="{{ url_for('paginas.accion', id_libro=libro.id, nombre='portada-del-fichero') }}">
+        <button class="suave">Sacar la portada del libro</button>
+      </form>
+      <form method="post" action="{{ url_for('paginas.accion', id_libro=libro.id, nombre='incrustar') }}">
+        <button class="suave" title="Escribe título, autor y portada dentro de los ficheros">Grabar datos en los ficheros</button>
+      </form>
+      <form method="post" action="{{ url_for('paginas.accion', id_libro=libro.id, nombre='borrar') }}"
+            data-confirmar="Se borra «{{ libro.titulo }}» entero, con sus ficheros. ¿Seguro?">
+        <button class="peligro">Borrar el libro</button>
+      </form>
+      </div>
     </details>
   </div>
 </article>
@@ -164,7 +179,7 @@
 <section class="estante">
   <div class="estante-cabeza">
     <h2>{{ fila.titulo }}</h2>
-    <a href="{{ fila.enlace }}">Verlos todos →</a>
+    <a href="{{ fila.enlace }}">Verlos todos {{ icono('adelante') }}</a>
   </div>
   {{ carrusel(fila.libros) }}
 </section>

@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block titulo %}Revisión — {{ ajustes.titulo }}{% endblock %}
+{% macro fila(l, enlace, texto) %}
+<li class="fila-obra">
+  <a class="fila-obra-portada" href="{{ ficha_url(l.id) }}"><img loading="lazy" src="{{ portada_url(l, mini=true) }}" alt="" width="64" height="96"></a>
+  <div class="fila-obra-datos">
+    <a class="titulo" href="{{ ficha_url(l.id) }}">{{ l.titulo }}</a>
+    <span class="autor">{{ l.autores | join(', ') }}</span>
+    <span class="meta">{{ l.formatos | join(' · ') or 'sin ficheros' }}{% if l.anadido | fecha %} · añadido el {{ l.anadido | fecha }}{% endif %}</span>
+    <a class="boton pequeno" href="{{ enlace }}">{{ texto }}</a>
+  </div>
+</li>
+{% endmacro %}
+{% block contenido %}
+<div class="titulo-barra"><h1>Revisión</h1><span class="cuantos">{{ total }} libros mirados</span></div>
+<p class="explica">Lo que le falta a la biblioteca para estar perfecta. Nada de esto se arregla solo: aquí se señala y tú decides.</p>
+{% if not repetidos and not sin_fichero and not faltas | selectattr(1) | list %}
+<div class="hueco">{{ icono('hecho') }}<h3>Todo en orden</h3><p>Ni repetidos ni fichas a medias.</p></div>
+{% endif %}
+{% if repetidos %}
+<section class="estante">
+  <div class="estante-cabeza"><h2>Parecen repetidos <span class="cuantos">{{ repetidos | length }}</span></h2></div>
+  <p class="explica">Mismo título y autor. Mira qué formatos tiene cada uno antes de borrar.</p>
+  {% for grupo in repetidos[:60] %}<ul class="lista-obras repetidos">{% for l in grupo %}{{ fila(l, ficha_url(l.id), 'Ver la ficha') }}{% endfor %}</ul>{% endfor %}
+  {% if repetidos | length > 60 %}<p class="explica">Y {{ repetidos | length - 60 }} grupos más, que saldrán según arregles estos.</p>{% endif %}
+</section>
+{% endif %}
+{% if sin_fichero %}
+<section class="estante">
+  <div class="estante-cabeza"><h2>Faltan ficheros <span class="cuantos">{{ sin_fichero | length }}</span></h2></div>
+  <ul class="lista-obras">{% for l in sin_fichero[:100] %}{{ fila(l, ficha_url(l.id), 'Falta ' ~ (l.faltan | join(', ')) if l.faltan else 'No tiene ninguno') }}{% endfor %}</ul>
+  {% if sin_fichero | length > 100 %}<p class="explica">Y {{ sin_fichero | length - 100 }} más.</p>{% endif %}
+</section>
+{% endif %}
+{% for nombre, lista in faltas if lista %}
+<section class="estante">
+  <details class="anio" {% if lista | length <= 12 %}open{% endif %}>
+    <summary><b>{{ nombre }}</b><span class="cuantos">{{ lista | length }}</span></summary>
+    <ul class="lista-obras compacta">{% for l in lista[:60] %}{{ fila(l, url_for('paginas.ficha_online', id_libro=l.id), 'Buscarla en internet') }}{% endfor %}</ul>
+    {% if lista | length > 60 %}<p class="explica">Y {{ lista | length - 60 }} más.</p>{% endif %}
+  </details>
+</section>
+{% endfor %}
+{% endblock %}

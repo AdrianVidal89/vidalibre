@@ -1,0 +1,23 @@
+{% macro lista_anotaciones(anotaciones, enlazar=true) %}
+<ul class="anotaciones">
+  {% for a in anotaciones %}
+  <li class="anotacion {{ a.tipo }} color-{{ a.color }}">
+    {% if a.tipo == 'marcador' %}
+    <p class="marcador">{{ icono('marcapaginas-lleno') }} {{ a.texto or 'Marcador' }}</p>
+    {% else %}
+    <blockquote>{{ a.texto }}</blockquote>
+    {% endif %}
+    {% if a.nota %}<p class="nota">{{ a.nota }}</p>{% endif %}
+    <footer>
+      <span>{% if a.nombre_capitulo %}{{ a.nombre_capitulo }} · {% endif %}{{ (a.fraccion * 100) | round | int }} % · {{ a.creada | fecha }}</span>
+      {% if enlazar %}<a href="{{ url_for('lector.leer', id_libro=a.libro, nota=a.id) }}">Ir a la página</a>{% endif %}
+      {% if not ajustes.solo_lectura %}
+      <form method="post" action="{{ url_for('notas.borrar', id_anotacion=a.id) }}" data-confirmar="¿Borrar esta anotación?">
+        <input type="hidden" name="volver" value="1"><button class="enlace">Borrar</button>
+      </form>
+      {% endif %}
+    </footer>
+  </li>
+  {% endfor %}
+</ul>
+{% endmacro %}

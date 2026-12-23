@@ -15,5 +15,12 @@
     {% if espacio %}<dt>Espacio libre</dt><dd>{{ espacio | tamano }}</dd>{% endif %}
     <dt>Catálogo OPDS</dt><dd><a href="{{ url_for('opds.raiz') }}">{{ url_for('opds.raiz', _external=True) }}</a></dd>
   </dl>
+  <h2>Atajos de teclado</h2>
+  <dl class="datos">
+    <dt><kbd>Ctrl</kbd> <kbd>K</kbd> o <kbd>/</kbd></dt><dd>Buscar en la biblioteca</dd>
+    <dt><kbd>←</kbd> <kbd>→</kbd> o espacio</dt><dd>Pasar página</dd>
+    <dt><kbd>T</kbd> · <kbd>F</kbd> · <kbd>N</kbd></dt><dd>Índice, buscar y notas del libro</dd>
+    <dt><kbd>B</kbd> · <kbd>V</kbd></dt><dd>Poner un marcador y leer en voz alta</dd>
+  </dl>
 </div>
 {% endblock %}

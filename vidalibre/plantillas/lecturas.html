@@ -21,6 +21,14 @@
   <h1>Lecturas</h1>
   <span class="cuantos">tu diario: lo que lees, lo que te deja y lo que te queda</span>
 </div>
+<div class="barra">{% include "_pestanas.html" %}</div>
+
+<ul class="marcadores">
+  <li class="{{ 'viva' if numeros.racha }}">{{ icono('racha') }}<b>{{ numeros.racha }}</b><span>día{{ '' if numeros.racha == 1 else 's' }} seguido{{ '' if numeros.racha == 1 else 's' }}</span></li>
+  <li><b>{{ numeros.minutos_semana }}</b><span>minutos en siete días</span></li>
+  <li><b>{{ numeros.este_anio }}{% if numeros.objetivo %}<small> / {{ numeros.objetivo }}</small>{% endif %}</b><span>libros en {{ numeros.anio }}</span></li>
+  <li><b>{{ subrayados }}</b><span><a href="{{ url_for('notas.cuaderno') }}">en el cuaderno</a></span></li>
+</ul>
 
 {# ------------------------------------------------------------ EL CONTADOR #}
 <section class="contador">
@@ -30,7 +38,7 @@
   <p>Para calcular cuántos libros te quedan necesita tu año de nacimiento. Los años que quedan
     salen de las tablas de mortalidad del INE para tu edad (hombres, España).</p>
   <form method="post" action="{{ url_for('lecturas.ajustes') }}" class="en-linea">
-    <input type="number" name="nacimiento" min="1920" max="2025" inputmode="numeric" placeholder="Año, p. ej. 1989" required>
+    <input type="number" name="nacimiento" min="1920" max="{{ hoy[:4] }}" inputmode="numeric" placeholder="Año, p. ej. 1989" required>
     <button class="principal">Guardar</button>
   </form>
 
@@ -80,8 +88,8 @@
 </section>
 
 <div class="acciones">
-  <a class="boton" href="{{ url_for('lecturas.fuera') }}"><i aria-hidden="true">＋</i> Apuntar uno que no tengo</a>
-  <a class="boton" href="{{ url_for('lecturas.repaso') }}"><i aria-hidden="true">↻</i> Repasar la biblioteca</a>
+  <a class="boton" href="{{ url_for('lecturas.fuera') }}">{{ icono("mas") }} Apuntar uno que no tengo</a>
+  <a class="boton" href="{{ url_for('lecturas.repaso') }}">{{ icono("trabajos") }} Repasar la biblioteca</a>
 </div>
 
 {# ---------------------------------------------------------- LEYENDO AHORA #}

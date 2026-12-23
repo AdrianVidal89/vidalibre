@@ -85,6 +85,12 @@ class Puente:
         return self._pedir(ruta, cuerpo, tipo=f"multipart/form-data; boundary={limite}")
 
     # ----------------------------------------------------------------- alto
+    def json(self, ruta, datos=None):
+        """Pide (o manda, si hay `datos`) algo a la API de la biblioteca de casa."""
+        if datos is None:
+            return self._pedir(ruta, metodo="GET")
+        return self._pedir(ruta, json.dumps(datos).encode("utf-8"))
+
     def estado(self):
         try:
             return self._pedir("/estado", metodo="GET")

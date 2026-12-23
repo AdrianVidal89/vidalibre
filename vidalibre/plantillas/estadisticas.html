@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block titulo %}Estadísticas — {{ ajustes.titulo }}{% endblock %}
+{% macro duracion(minutos) %}{% if minutos < 60 %}{{ minutos }} min{% else %}{{ minutos // 60 }} h{% if minutos % 60 %} {{ minutos % 60 }} min{% endif %}{% endif %}{% endmacro %}
+{% macro barras(datos, nombre) %}
+{% set tope = [datos | map(attribute=1) | max, 1] | max %}
+<ol class="barras" aria-label="{{ nombre }}">
+  {% for etiqueta, valor, ahora in datos %}
+  <li tabindex="0" data-globo="{{ etiqueta }}: {{ valor }} libro{{ '' if valor == 1 else 's' }}" {% if ahora %}class="ahora"{% endif %}>
+    <b>{{ valor or '' }}</b><i style="height: {{ (valor / tope * 100) | round(1) }}%"></i><span>{{ etiqueta }}</span>
+  </li>
+  {% endfor %}
+</ol>
+{% endmacro %}
+{% block contenido %}
+<div class="titulo-barra"><h1>Estadísticas</h1></div>
+<div class="barra">{% include "_pestanas.html" %}</div>
+
+<ul class="marcadores">
+  <li class="{{ 'viva' if e.racha }}">{{ icono('racha') }}<b>{{ e.racha }}</b><span>día{{ '' if e.racha == 1 else 's' }} seguido{{ '' if e.racha == 1 else 's' }} leyendo</span>
+    <small>{% if e.racha and not e.hoy_leido %}Hoy todavía no has leído{% else %}La mejor: {{ e.mejor_racha }}{% endif %}</small></li>
+  <li><b>{{ duracion(e.minutos_hoy) }}</b><span>hoy</span><small>{{ duracion(e.minutos_semana) }} en siete días</small></li>
+  <li><b>{{ duracion(e.minutos_anio) }}</b><span>en {{ e.anio }}</span><small>{{ e.dias_leidos }} día{{ '' if e.dias_leidos == 1 else 's' }} con lectura en total</small></li>
+  <li><b>{{ e.total }}</b><span>libros leídos</span><small>{{ e.este_anio }} este año</small></li>
+</ul>
+
+<section class="cuadro">
+  <h2>Objetivo de {{ e.anio }}</h2>
+  {% if e.objetivo %}
+  <p class="cifra-objetivo"><b>{{ e.este_anio }}</b> de {{ e.objetivo }} libros</p>
+  <span class="progreso" role="progressbar" aria-valuemin="0" aria-valuemax="{{ e.objetivo }}" aria-valuenow="{{ e.este_anio }}" aria-label="Libros del objetivo"><i style="transform: scaleX({{ e.objetivo_fraccion | round(3) }})"></i></span>
+  <p class="explica">{% if e.este_anio >= e.objetivo %}Conseguido.
+    {% elif e.objetivo_ventaja > 0 %}Vas {{ e.objetivo_ventaja }} por delante de lo previsto.
+    {% elif e.objetivo_ventaja < 0 %}Vas {{ -e.objetivo_ventaja }} por detrás de lo previsto a estas alturas del año.
+    {% else %}Vas justo al ritmo.{% endif %}</p>
+  {% else %}
+  <p class="explica">Ponte un número de libros para este año y aquí verás cómo lo llevas.</p>
+  {% endif %}
+  {% if not ajustes.solo_lectura %}
+  <form method="post" action="{{ url_for('notas.objetivo') }}" class="en-linea">
+    <input type="number" name="objetivo" min="0" max="999" inputmode="numeric" value="{{ e.objetivo or '' }}" placeholder="Libros al año" aria-label="Libros al año">
+    <button>{{ 'Cambiar' if e.objetivo else 'Ponerlo' }}</button>
+  </form>
+  {% endif %}
+</section>
+
+<section class="cuadro">
+  <h2>El último año, día a día</h2>
+  {% if e.dias_leidos %}
+  <div class="calendario-marco" tabindex="0" role="group" aria-label="Minutos leídos cada día del último año">
+    <div class="calendario" style="--semanas: {{ e.semanas }}">
+      {% for m in e.meses %}{% if loop.last or e.meses[loop.index].semana - m.semana > 2 %}<span class="mes" style="grid-column: {{ m.semana + 1 }} / span 3">{{ MESES[m.mes - 1] }}</span>{% endif %}{% endfor %}
+      {% for d in e.dias %}<i class="n{{ d.nivel }}" style="grid-area: {{ loop.index0 % 7 + 2 }} / {{ loop.index0 // 7 + 1 }}" data-globo="{{ d.dia | fecha }}: {{ d.minutos ~ ' min' if d.minutos else 'nada' }}"></i>{% endfor %}
+    </div>
+  </div>
+  <p class="leyenda">Menos <i class="n0"></i><i class="n1"></i><i class="n2"></i><i class="n3"></i><i class="n4"></i> Más
+    <span>0 · hasta 15 · 30 · 60 · más de 60 min</span></p>
+  {% else %}
+  <p class="explica">El lector apunta solo el tiempo que lees. En cuanto leas un rato, aquí se irá llenando el calendario.</p>
+  {% endif %}
+</section>
+
+<div class="dos-cuadros">
+  <section class="cuadro">
+    <h2>Libros acabados en {{ e.anio }}</h2>
+    {% set filas = [] %}{% for n in e.por_mes %}{% set _ = filas.append((MESES[loop.index0], n, false)) %}{% endfor %}
+    {{ barras(filas, 'Libros acabados cada mes') }}
+  </section>
+  {% if e.por_anio | length > 1 %}
+  <section class="cuadro">
+    <h2>Año a año</h2>
+    {% set filas = [] %}{% for a in e.por_anio %}{% set _ = filas.append((a.anio, a.libros, a.anio == e.anio)) %}{% endfor %}
+    {{ barras(filas, 'Libros acabados cada año') }}
+  </section>
+  {% endif %}
+  {% if e.autores %}
+  <section class="cuadro">
+    <h2>A quién has leído más</h2>
+    <ol class="tira">
+      {% for autor, n in e.autores %}
+      <li><a href="{{ url_for('paginas.inicio', autor=autor) }}">{{ autor }}</a><i><u style="width: {{ (n / e.autores[0][1] * 100) | round }}%"></u></i><b>{{ n }}</b></li>
+      {% endfor %}
+    </ol>
+  </section>
+  {% endif %}
+</div>
+{% if e.dias_leidos %}
+<details class="mas"><summary>Ver los días como tabla</summary>
+  <div class="tabla-marco"><table><thead><tr><th>Día</th><th class="numero">Minutos</th></tr></thead><tbody>
+  {% for d in e.dias | reverse if d.minutos %}<tr><td>{{ d.dia | fecha }}</td><td class="numero">{{ d.minutos }}</td></tr>{% endfor %}
+  </tbody></table></div>
+</details>
+{% endif %}
+{% endblock %}

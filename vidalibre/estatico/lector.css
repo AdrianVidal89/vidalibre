@@ -30,6 +30,14 @@ body.lector[data-tema="negro"] { --papel: #000000; --tinta: #b4b1ab; --apagado: 
   border: 0;
   background: var(--papel);
 }
+/* En una pantalla ancha, una sola hoja no puede ir de lado a lado: con más de
+   ochenta letras por línea el ojo se pierde al volver. */
+@media (min-width: 860px) {
+  #marco { left: 50%; transform: translateX(-50%); width: 760px; }
+  body.dos-hojas #marco { width: min(100%, 1440px); }
+  body.de-corrido #marco { width: 100%; }
+}
+@media (max-width: 699px) { .solo-ancha { display: none; } }
 
 /* ------------------------------------------------------------------ barras */
 .barra {
@@ -70,6 +78,12 @@ body.sin-barras .barra-abajo { transform: translateY(110%); opacity: 0; }
   text-decoration: none; cursor: pointer;
 }
 .icono:active { background: var(--borde); }
+.icono > svg, svg.icono { width: 22px; height: 22px; min-width: 0; }
+svg.icono { pointer-events: none; }
+:focus-visible { outline: 2px solid var(--acento); outline-offset: 1px; }
+#marcador .llena, #marcador[aria-pressed="true"] .vacia { display: none; }
+#marcador[aria-pressed="true"] .llena { display: inline-flex; color: var(--acento); }
+#marcador .vacia { display: inline-flex; }
 .icono.letras { font-size: 16px; font-weight: 600; letter-spacing: -.02em; }
 
 .titulo-barra { flex: 1; min-width: 0; text-align: center; }
@@ -103,8 +117,73 @@ body.sin-barras .barra-abajo { transform: translateY(110%); opacity: 0; }
 }
 .pie:empty { visibility: hidden; }
 
-.progreso-lectura { height: 3px; border-radius: 99px; background: var(--borde); overflow: hidden; }
-.progreso-lectura i { display: block; height: 100%; width: 0; background: var(--acento); transition: width .25s; }
+/* La barra del libro entero: se arrastra para moverse. Fina a la vista, pero
+   con 28 px de alto para el dedo. */
+#deslizador {
+  -webkit-appearance: none; appearance: none; width: 100%; height: 28px; margin: -4px 0; background: transparent; cursor: pointer;
+  --pista: linear-gradient(to right, var(--acento) var(--va, 0%), var(--borde) var(--va, 0%));
+}
+#deslizador::-webkit-slider-runnable-track { height: 4px; border-radius: 99px; background: var(--pista); }
+#deslizador::-moz-range-track { height: 4px; border-radius: 99px; background: var(--pista); }
+#deslizador::-webkit-slider-thumb {
+  -webkit-appearance: none; width: 16px; height: 16px; margin-top: -6px; border-radius: 50%; background: var(--acento); border: 2px solid var(--papel);
+}
+#deslizador::-moz-range-thumb { width: 13px; height: 13px; border-radius: 50%; background: var(--acento); border: 2px solid var(--papel); }
+
+/* Volver después de un salto. */
+.volver, .recado {
+  position: fixed; z-index: 11; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 84px); transform: translateX(-50%);
+  display: inline-flex; align-items: center; gap: 6px; padding: 10px 18px 10px 12px; border-radius: 99px; border: 0;
+  background: var(--tinta); color: var(--papel); font: inherit; font-size: .86rem; font-weight: 600; white-space: nowrap;
+  cursor: pointer; box-shadow: 0 8px 26px rgba(0, 0, 0, .3); margin: 0;
+}
+.recado { z-index: 50; padding: 10px 18px; bottom: calc(env(safe-area-inset-bottom) + 134px); max-width: 92vw; white-space: normal; }
+
+/* La barrita que sale al seleccionar texto. */
+.barrita {
+  position: fixed; z-index: 15; display: flex; align-items: center; gap: 2px; padding: 5px;
+  background: var(--papel); border: 1px solid var(--borde); border-radius: 14px; box-shadow: 0 10px 34px rgba(0, 0, 0, .32);
+  animation: asomar .14s cubic-bezier(0.23, 1, 0.32, 1);
+}
+@keyframes asomar { from { opacity: 0; transform: scale(.97); } }
+.barrita button {
+  width: 40px; height: 42px; display: grid; place-items: center; border: 0; border-radius: 10px;
+  background: transparent; color: var(--tinta); cursor: pointer; touch-action: manipulation;
+}
+.barrita .color::before { content: ""; width: 22px; height: 22px; border-radius: 50%; background: var(--c); }
+.barrita .color.puesto::before { outline: 2px solid var(--tinta); outline-offset: 2px; }
+.ambar { --c: #e9a23b; } .verde { --c: #4caf7a; } .azul { --c: #5b9bd8; } .rosa { --c: #dd6f9a; }
+
+.dialogo {
+  width: min(480px, 92vw); border: 1px solid var(--borde); border-radius: 18px; padding: 18px;
+  background: var(--papel); color: var(--tinta); box-shadow: 0 24px 70px rgba(0, 0, 0, .4);
+}
+.dialogo::backdrop { background: rgba(0, 0, 0, .4); }
+.dialogo blockquote { margin: 0 0 12px; font-family: "Literata", Georgia, serif; max-height: 6.4em; overflow: auto; line-height: 1.6; }
+.dialogo textarea {
+  width: 100%; padding: 10px 12px; margin-bottom: 12px; border: 1px solid var(--borde); border-radius: 11px; resize: vertical;
+  background: transparent; color: var(--tinta); font: inherit; font-size: 16px; line-height: 1.5;
+}
+
+.barra-voz {
+  position: fixed; z-index: 12; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 34px); transform: translateX(-50%);
+  display: flex; align-items: center; gap: 4px; padding: 6px 8px; max-width: calc(100vw - 16px);
+  background: var(--papel); border: 1px solid var(--borde); border-radius: 20px; box-shadow: 0 10px 34px rgba(0, 0, 0, .3);
+}
+body.con-voz .barra-abajo { display: none; }
+.barra-voz .icono.grande { background: var(--acento); color: var(--papel); border-radius: 50%; }
+.barra-voz select {
+  min-width: 0; flex: 0 1 auto; max-width: 118px; height: 38px; border: 0; border-radius: 10px; padding: 0 4px;
+  background: transparent; color: var(--tinta); font: inherit; font-size: .84rem; text-overflow: ellipsis;
+}
+.barra-voz option { color: #1b1b1b; background: #fff; }
+.barra-voz .en-pausa, .barra-voz.parada .en-marcha { display: none; }
+.barra-voz .en-marcha, .barra-voz.parada .en-pausa { display: inline-flex; }
+.quitar-nota { float: right; }
+.nota a { color: var(--acento); }
+#lista-notas li { position: relative; }
+#lista-notas li .marca { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--c); margin-right: 7px; }
+#lista-notas em { display: block; font-style: normal; font-size: .85rem; margin-top: 4px; }
 .estado { display: flex; justify-content: space-between; gap: 10px; font-size: .74rem; color: var(--apagado); }
 
 /* El atributo `hidden` tiene menos fuerza que un `display` puesto en una
@@ -181,7 +260,18 @@ body.sin-barras .barra-abajo { transform: translateY(110%); opacity: 0; }
   border: 2px solid var(--borde); border-top-color: var(--acento);
   animation: girar .7s linear infinite;
 }
+.cargando p { display: none; text-align: center; line-height: 2.6; }
+.cargando.roto p { display: block; }
+.cargando.roto span { display: none; }
+.boton { padding: 9px 18px; border-radius: 99px; border: 1px solid var(--acento); background: transparent; color: var(--acento); font: inherit; cursor: pointer; }
+@media (max-width: 420px) { .barra-arriba .icono { min-width: 38px; } .barra-arriba { gap: 0; } }
+@media (prefers-reduced-motion: reduce) { .barra, .panel, .barrita { transition: opacity .18s; animation: none; } }
 @keyframes girar { to { transform: rotate(360deg); } }
 
 /* ------------------------------------------------------------- visor PDF */
 .visor-pdf object { width: 100%; height: 78vh; border: 1px solid var(--borde); border-radius: 12px; }
+
+/* En un móvil no caben el título y todos los botones: el título ya se sabe. */
+@media (max-width: 480px) {
+  .barra-arriba .titulos { visibility: hidden; min-width: 0; }
+}

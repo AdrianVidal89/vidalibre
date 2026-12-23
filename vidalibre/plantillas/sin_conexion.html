@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block titulo %}Sin conexión — {{ ajustes.titulo }}{% endblock %}
+{% block contenido %}
+<div class="titulo-barra"><h1>Guardados en este aparato</h1></div>
+<p class="explica">Se pueden leer sin conexión. Por dónde vas se manda a casa en cuanto vuelva la red.
+  Para guardar otro, ábrelo en el lector y pulsa «Guardar para leer sin conexión» en el panel Aa.</p>
+<ul class="lista-obras" id="guardados"></ul>
+<p class="vacio" id="sin-guardados" hidden>No hay ningún libro guardado aquí.</p>
+{% endblock %}

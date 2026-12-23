@@ -1,0 +1,5 @@
+<nav class="segmentos" aria-label="Lecturas">
+  <a href="{{ url_for('lecturas.panel') }}" {% if request.endpoint == 'lecturas.panel' %}aria-current="page"{% endif %}>Diario</a>
+  <a href="{{ url_for('notas.cuaderno') }}" {% if request.endpoint == 'notas.cuaderno' %}aria-current="page"{% endif %}>Cuaderno</a>
+  <a href="{{ url_for('notas.estadisticas') }}" {% if request.endpoint == 'notas.estadisticas' %}aria-current="page"{% endif %}>Estadísticas</a>
+</nav>

@@ -26,6 +26,7 @@ import io
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -34,6 +35,8 @@ import uuid
 from datetime import date, datetime
 from pathlib import Path
 from xml.etree import ElementTree
+
+from .ficheros import indice_de_serie
 
 CONVERTIR = os.environ.get("VIDALIBRE_EBOOK_CONVERT", "ebook-convert")
 METADATOS = os.environ.get("VIDALIBRE_EBOOK_META", "ebook-meta")
@@ -78,19 +81,42 @@ def _preguntar_version_calibre():
         return None
 
 
+# El trabajo que está atendiendo este hilo, para que cancelarlo corte de verdad
+# el Calibre que tenga en marcha (y no espere media hora a que acabe).
+_del_hilo = threading.local()
+
+
+def _matar(proceso):
+    """Al proceso y a los suyos: Calibre reparte faena entre varios."""
+    try:
+        os.killpg(proceso.pid, signal.SIGKILL)
+    except (OSError, AttributeError):
+        proceso.kill()
+    proceso.communicate()
+
+
 def _ejecutar(orden, limite=LIMITE_SEGUNDOS):
     """Lanza una orden y devuelve (ok, salida). Nunca lanza por fallo del proceso."""
+    trabajo = getattr(_del_hilo, "trabajo", None)
     try:
-        res = subprocess.run(
+        proceso = subprocess.Popen(
             [str(o) for o in orden],
-            capture_output=True,
-            text=True,
-            timeout=limite,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
+            start_new_session=True,
             env={**os.environ, "HOME": os.environ.get("HOME", tempfile.gettempdir())},
         )
-        return res.returncode == 0, (res.stdout or "") + (res.stderr or "")
-    except subprocess.TimeoutExpired:
-        return False, f"La conversión pasó de {limite} segundos y se ha cortado."
+        tope = time.monotonic() + limite
+        while True:
+            try:
+                salida, errores = proceso.communicate(timeout=1)
+                return proceso.returncode == 0, (salida or "") + (errores or "")
+            except subprocess.TimeoutExpired:
+                if trabajo is not None and trabajo.cancelar:
+                    _matar(proceso)
+                    return False, "Cancelado."
+                if time.monotonic() > tope:
+                    _matar(proceso)
+                    return False, f"La conversión pasó de {limite} segundos y se ha cortado."
     except FileNotFoundError:
         return False, f"No encuentro '{orden[0]}'. Hace falta Calibre instalado."
     except Exception as ex:  # pragma: no cover
@@ -103,7 +129,14 @@ def _texto(nodo):
 
 
 def leer_metadatos(ruta):
-    """Saca del fichero todo lo que trae dentro: título, autores, portada...
+    return leer_fichero(ruta, con_portada=False)[0]
+
+
+def leer_fichero(ruta, con_portada=True):
+    """Saca del fichero todo lo que trae dentro: (datos, imagen de cubierta).
+
+    Las dos cosas en una sola llamada: cada `ebook-meta` arranca un Calibre
+    entero, y al subir un libro se arrancaba dos veces para mirar lo mismo.
 
     Se le pide a `ebook-meta` un OPF y se lee: así vale para EPUB, MOBI, AZW3,
     PDF, FB2 y todo lo que entienda Calibre, sin un parser por formato.
@@ -121,19 +154,23 @@ def leer_metadatos(ruta):
         "descripcion": "",
         "identificadores": {},
     }
+    imagen = None
     with tempfile.TemporaryDirectory() as tmp:
-        opf = Path(tmp) / "meta.opf"
-        ok, _salida = _ejecutar([METADATOS, str(ruta), f"--to-opf={opf}"], limite=300)
-        if not ok or not opf.is_file():
-            return datos
+        opf, cubierta = Path(tmp) / "meta.opf", Path(tmp) / "cover.jpg"
+        orden = [METADATOS, str(ruta), f"--to-opf={opf}"]
+        if con_portada:
+            orden.append(f"--get-cover={cubierta}")
+        _ejecutar(orden, limite=300)
+        if cubierta.is_file() and cubierta.stat().st_size > 0:
+            imagen = cubierta.read_bytes()
         try:
             arbol = ElementTree.parse(str(opf)).getroot()
-        except ElementTree.ParseError:
-            return datos
+        except (OSError, ElementTree.ParseError):
+            return datos, imagen
 
     meta = arbol.find("opf:metadata", NS)
     if meta is None:
-        return datos
+        return datos, imagen
 
     titulo = _texto(meta.find("dc:title", NS))
     if titulo:
@@ -168,7 +205,7 @@ def leer_metadatos(ruta):
                 datos["indice_serie"] = float(contenido)
             except ValueError:
                 pass
-    return datos
+    return datos, imagen
 
 
 def extraer_portada(ruta, destino):
@@ -200,7 +237,7 @@ def escribir_metadatos(ruta, libro, portada=None):
         orden.append("--tags=" + ", ".join(libro["etiquetas"]))
     if libro.get("serie"):
         orden.append(f"--series={libro['serie']}")
-        orden.append(f"--index={libro.get('indice_serie') or 1}")
+        orden.append(f"--index={indice_de_serie(libro)}")
     if libro.get("idiomas"):
         orden.append(f"--language={libro['idiomas'][0]}")
     if libro.get("identificadores", {}).get("isbn"):
@@ -392,7 +429,11 @@ class ColaTrabajos:
         return trabajo
 
     def _arrancar(self):
-        if self._hilo and self._hilo.is_alive():
+        # `_hilo` lo pone a None el propio hilo, con el cerrojo echado, justo
+        # antes de irse. Mirar `is_alive()` no bastaba: un hilo que ya ha visto
+        # la cola vacía sigue vivo un instante, y el trabajo que entrase en ese
+        # hueco se quedaba «en cola» para siempre.
+        if self._hilo is not None:
             return
         self._hilo = threading.Thread(target=self._trabajar, daemon=True, name="vidalibre-cola")
         self._hilo.start()
@@ -401,6 +442,7 @@ class ColaTrabajos:
         while True:
             with self._lock:
                 if not self._cola:
+                    self._hilo = None
                     return
                 trabajo, funcion = self._cola.pop(0)
             if trabajo.cancelar:
@@ -408,6 +450,7 @@ class ColaTrabajos:
                 trabajo.terminado = time.time()
                 continue
             trabajo.estado = "en marcha"
+            _del_hilo.trabajo = trabajo
             try:
                 funcion(trabajo)
                 trabajo.estado = "cancelado" if trabajo.cancelar else (
@@ -417,6 +460,7 @@ class ColaTrabajos:
                 trabajo.estado = "fallado"
                 trabajo.anotar(f"Error: {ex}")
             finally:
+                _del_hilo.trabajo = None
                 trabajo.terminado = time.time()
                 soltar_memoria()
 
@@ -429,4 +473,5 @@ class ColaTrabajos:
             return [self._trabajos[i].como_dict() for i in ids if i in self._trabajos]
 
     def activos(self):
-        return [t for t in self._trabajos.values() if t.estado in ("en cola", "en marcha")]
+        with self._lock:
+            return [t for t in self._trabajos.values() if t.estado in ("en cola", "en marcha")]

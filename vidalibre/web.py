@@ -3,19 +3,24 @@
 from __future__ import annotations
 
 import os
+import random
 import re
 import shutil
+import sqlite3
 import tempfile
 from datetime import datetime
 from html import unescape
 from pathlib import Path
+from urllib.parse import urlparse
 
-from flask import (Blueprint, Response, abort, current_app, flash, jsonify,
+from flask import (Blueprint, g, Response, abort, current_app, flash, jsonify,
                    redirect, render_template, request, send_file, url_for)
+from werkzeug.exceptions import HTTPException
 
-from . import (NOMBRE, __version__, dispositivo, drm, ficheros, fuentes,
-               lector, motor, puede_escribir, sincronizacion)
-from .catalogo import ErrorCatalogo
+from . import (NOMBRE, __version__, barrer_temporales, dispositivo, drm, ficheros,
+               fuentes, lector, motor, puede_escribir, sincronizacion)
+from . import lecturas
+from .catalogo import ErrorCatalogo, aplanar
 from .motor import Trabajo
 
 paginas = Blueprint("paginas", __name__)
@@ -116,6 +121,34 @@ def fecha_calibre(texto):
     return dia.strftime("%Y-%m-%d 00:00:00+00:00")
 
 
+ESTADOS_FILTRO = {
+    "sin-leer": "Sin leer", "leyendo": "Leyendo", "quiero": "Quiero leer",
+    "leido": "Leídos", "abandonado": "Abandonados",
+}
+
+
+def estados_de_lectura():
+    """{'leido': {ids}, …}, o None en la copia que no tiene el diario."""
+    if ajustes().servidor:
+        return None
+    try:
+        return current_app.config["LECTURAS"].ids_por_estado()
+    except (sqlite3.Error, OSError):
+        return None
+
+
+def _filtro_de_estado(estado):
+    """Del estado de lectura a los ids del catálogo, que es otra base de datos."""
+    if estado not in ESTADOS_FILTRO:
+        return {}
+    estados = estados_de_lectura()
+    if estados is None:
+        return {}
+    if estado == "sin-leer":
+        return {"menos_ids": estados["leido"] | estados["abandonado"] | estados["leyendo"]}
+    return {"ids": estados[estado]}
+
+
 def filtros_de_la_url():
     return {
         "busqueda": request.args.get("q", "").strip() or None,
@@ -137,19 +170,16 @@ def _filtro_tamano(valor):
 
 @paginas.app_template_filter("fecha")
 def _filtro_fecha(valor, formato="%d/%m/%Y"):
-    if not valor:
+    texto = str(valor or "")
+    # El año 101 es la forma que tiene Calibre de decir «no se sabe».
+    if not texto or texto.startswith("0101-"):
         return ""
-    texto = str(valor)
-    for patron in ("%Y-%m-%d %H:%M:%S.%f%z", "%Y-%m-%d %H:%M:%S%z",
-                   "%Y-%m-%d %H:%M:%S", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(texto[:26] if "." in texto else texto[:19], patron).strftime(formato)
-        except ValueError:
-            continue
     try:
-        return datetime.fromisoformat(texto.replace("Z", "+00:00")).strftime(formato)
+        fecha = datetime.fromisoformat(texto.replace("Z", "+00:00"))
     except ValueError:
         return texto[:10]
+    # `%Y` no rellena con ceros los años de menos de cuatro cifras.
+    return fecha.strftime(formato.replace("%Y", f"{fecha.year:04d}"))
 
 
 @paginas.app_template_filter("idioma")
@@ -171,15 +201,10 @@ def _filtro_html_seguro(texto):
     """Las descripciones de Calibre traen HTML. Se deja el formato y se quita
     todo lo que pueda ejecutar algo."""
     from markupsafe import Markup
-    import re as _re
 
-    texto = texto or ""
-    texto = _re.sub(r"(?is)<(script|style|iframe|object|embed)[^>]*>.*?</\1>", "", texto)
-    texto = _re.sub(r"(?is)</?(script|style|iframe|object|embed|link|meta)[^>]*>", "", texto)
-    texto = _re.sub(r'(?is)\son\w+\s*=\s*"[^"]*"', "", texto)
-    texto = _re.sub(r"(?is)\son\w+\s*=\s*'[^']*'", "", texto)
-    texto = _re.sub(r"(?is)javascript:", "", texto)
-    return Markup(texto)
+    from .limpieza import html_limpio
+
+    return Markup(html_limpio(texto))
 
 
 @paginas.app_template_filter("sin_html")
@@ -189,12 +214,13 @@ def _filtro_sin_html(texto, limite=420):
     En el escaparate de la portada la sinopsis va recortada a unas líneas: si
     se dejara el HTML de Calibre, el recorte podría partir una etiqueta por la
     mitad y descolocar media página."""
-    import re as _re
-
-    texto = _re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", texto or "")
-    texto = _re.sub(r"(?s)<[^>]+>", " ", texto)
+    texto = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", texto or "")
+    # Las etiquetas de dentro de una frase no separan: «<b>Emma</b>, de…» no
+    # tiene que acabar en «Emma , de…».
+    texto = re.sub(r"(?i)</?(b|i|em|strong|span|a|u|small|sup|sub)\b[^>]*>", "", texto)
+    texto = re.sub(r"(?s)<[^>]+>", " ", texto)
     texto = unescape(texto)
-    texto = _re.sub(r"\s+", " ", texto).strip()
+    texto = re.sub(r"\s+", " ", texto).strip()
     if limite and len(texto) > limite:
         texto = texto[:limite].rsplit(" ", 1)[0] + "…"
     return texto
@@ -211,13 +237,78 @@ def _contexto():
         "trabajos_activos": len(cola().activos()),
         "escribe_catalogo": catalogo_escribible(),
         "servidor_remoto": ajustes().servidor,
+        "ESTADOS_FILTRO": ESTADOS_FILTRO,
     }
 
 
-@paginas.errorhandler(ErrorCatalogo)
+paginas.add_app_template_global(ficheros.indice_de_serie, "indice_de_serie")
+
+
+@paginas.app_template_global("icono")
+def _icono(nombre):
+    """Un dibujo de `iconos.svg`. Van en un fichero aparte que el navegador se
+    guarda, y toman el color del texto que tengan al lado."""
+    from markupsafe import Markup
+
+    return Markup('<svg class="icono" aria-hidden="true"><use href="{}#{}"></use></svg>').format(
+        _estatico("iconos.svg"), nombre)
+
+
+@paginas.app_template_global("estatico")
+def _estatico(fichero):
+    """La dirección de un fichero propio, con la versión puesta para que el
+    navegador se lo guarde y lo renueve solo al actualizar la aplicación."""
+    return url_for("static", filename=fichero, v=__version__)
+
+
+def _quiere_json():
+    return (request.path.startswith("/api/")
+            or request.headers.get("X-Requested-With") == "fetch"
+            or request.is_json)
+
+
+def _pantalla_de_error(codigo, titulo, texto):
+    if _quiere_json():
+        return jsonify({"error": texto}), codigo
+    return render_template("error.html", titulo=titulo, texto=texto), codigo
+
+
+@paginas.app_errorhandler(ErrorCatalogo)
 def _error_catalogo(ex):
-    flash(str(ex), "error")
-    return redirect(request.referrer or url_for("paginas.inicio"))
+    # Al mandar un formulario se vuelve a donde estaba, con el aviso. Al abrir
+    # una pantalla no: si es esa misma la que falla, volver a ella no acaba nunca.
+    if request.method == "POST" and not _quiere_json():
+        flash(str(ex), "error")
+        vuelta = urlparse(request.referrer or "")
+        if vuelta.netloc == request.host:
+            return redirect(vuelta.path + ("?" + vuelta.query if vuelta.query else ""))
+        return redirect(url_for("paginas.inicio"))
+    return _pantalla_de_error(503, "La biblioteca no contesta", str(ex))
+
+
+@paginas.app_errorhandler(sqlite3.OperationalError)
+def _error_de_base(ex):
+    current_app.logger.exception("El catálogo ha fallado")
+    if "locked" in str(ex) or "busy" in str(ex):
+        texto = "Hay otro programa escribiendo en el catálogo. Espera un momento y prueba otra vez."
+    else:
+        texto = f"El catálogo ha dado un error: {ex}"
+    return _pantalla_de_error(503, "La biblioteca no contesta", texto)
+
+
+@paginas.app_errorhandler(HTTPException)
+def _error_http(ex):
+    if ex.code is None or ex.code < 400:
+        return ex                       # un redirect lanzado con abort()
+    propios = {
+        404: ("Aquí no hay nada", "Puede que el libro se haya borrado o que el enlace sea viejo."),
+        413: ("Demasiado grande", f"El tope por tanda son {ajustes().subida_maxima_mb} MB."),
+        500: ("Algo ha fallado", "No es cosa tuya. El detalle está en el registro del servidor."),
+    }
+    titulo, texto = propios.get(ex.code, ("No se puede", ""))
+    if ex.description and (ex.code == 403 or not texto):
+        texto = ex.description
+    return _pantalla_de_error(ex.code, titulo, texto)
 
 
 # -------------------------------------------------------------------- portada
@@ -235,20 +326,22 @@ def _encabezado():
 
     # Lo que tienes a medias. La posición ya viene resuelta: al sincronizar con
     # el Kobo gana la más avanzada, así que aquí no hay que volver a decidir.
-    empezados = []
-    for apunte in lector.en_marcha(cat, limite=12):
-        datos = cat.libro(apunte["id"])
-        if datos:
-            datos["fraccion"] = apunte["fraccion"]
-            empezados.append(datos)
+    # Lo que el diario da por leído o abandonado ya no está a medias, aunque se
+    # quedara en el 90 % (los libros acaban en notas que no lee nadie).
+    estados = estados_de_lectura() or {}
+    cerrados = (estados.get("leido", set()) | estados.get("abandonado", set())) \
+        - estados.get("leyendo", set())
+    apuntes = [a for a in lector.en_marcha(cat, limite=60) if a["id"] not in cerrados][:12]
+    fichas = cat.libros_por_ids([a["id"] for a in apuntes])
+    empezados = [{**fichas[a["id"]], "fraccion": a["fraccion"]}
+                 for a in apuntes if a["id"] in fichas]
 
-    recientes, _ = cat.libros(orden="reciente", por_pagina=18)
+    recientes, _ = cat.libros(orden="reciente", por_pagina=18, contar=False)
 
     destacado = empezados[0] if empezados else (recientes[0] if recientes else None)
     if destacado:
-        destacado = {**(cat.libro(destacado["id"]) or destacado),
-                     "fraccion": next((l["fraccion"] for l in empezados
-                                       if l["id"] == destacado["id"]), 0.0)}
+        fraccion = destacado.get("fraccion", 0.0)
+        destacado = {**(cat.libro(destacado["id"]) or destacado), "fraccion": fraccion}
     return {"destacado": destacado, "empezados": empezados, "recientes": recientes}
 
 
@@ -286,9 +379,20 @@ def _grupos(agrupar, pagina=1, por_pagina=10, por_grupo=18):
 
     for grupo in trozo:
         grupo["libros_muestra"], _ = cat.libros(
-            orden="titulo", por_pagina=por_grupo, **grupo["filtro"])
+            orden="titulo", por_pagina=por_grupo, contar=False, **grupo["filtro"])
         grupo["url"] = url_for("paginas.inicio", todo=1, **grupo["filtro"])
     return trozo, pagina, paginas_totales
+
+
+def _marcas_de_lectura(libros):
+    """{id: 'leido' | 'leyendo' | 'quiero'}, para la señal de la portada."""
+    estados = estados_de_lectura() or {}
+    marcas = {}
+    for estado in ("quiero", "abandonado", "leido", "leyendo"):   # el último manda
+        for libro in libros:
+            if libro["id"] in estados.get(estado, ()):
+                marcas[libro["id"]] = estado
+    return marcas
 
 
 def _contexto_catalogo():
@@ -310,6 +414,7 @@ def _contexto_catalogo():
             "paginas_totales": max(1, -(-total // por_pagina)),
             "lecturas": lector.posiciones_de_libros(
                 catalogo(), [l["id"] for l in libros]),
+            "estados": _marcas_de_lectura(libros),
             "grupos": [],
         }
 
@@ -339,9 +444,13 @@ def catalogo_parcial():
 @paginas.route("/")
 def inicio():
     filtros = filtros_de_la_url()
-    orden = request.args.get("orden", "reciente")
+    estado = request.args.get("estado")
+    de_estado = _filtro_de_estado(estado)
+    # Buscando, lo más parecido primero; filtrando, lo último que ha entrado.
+    orden = request.args.get("orden") or ("relevancia" if filtros["busqueda"] else "reciente")
     pagina = max(1, request.args.get("pagina", 1, type=int))
-    hay_filtro = any(filtros.values())
+    # «Verlos todos» llega sin más filtro que ese: también es un listado.
+    hay_filtro = any(filtros.values()) or bool(de_estado) or bool(request.args.get("todo"))
 
     try:
         if not hay_filtro:
@@ -363,7 +472,7 @@ def inicio():
     por_pagina = ajustes().por_pagina
     try:
         libros, total = catalogo().libros(
-            orden=orden, pagina=pagina, por_pagina=por_pagina, **filtros
+            orden=orden, pagina=pagina, por_pagina=por_pagina, **filtros, **de_estado
         )
     except ErrorCatalogo as ex:
         return render_template("sin_biblioteca.html", error=str(ex)), 503
@@ -380,11 +489,15 @@ def inicio():
          "url": _url_sin(etiquetas_filtro[clave][1])}
         for clave, valor in filtros.items() if valor
     ]
+    if de_estado:
+        chips.append({"texto": ESTADOS_FILTRO[estado], "url": _url_sin("estado")})
     return render_template(
         "resultados.html",
         seccion="biblioteca",
         chips=chips,
         lecturas=lector.posiciones_de_libros(catalogo(), [l["id"] for l in libros]),
+        estados=_marcas_de_lectura(libros),
+        con_diario=estados_de_lectura() is not None,
         libros=libros,
         total=total,
         pagina=pagina,
@@ -433,7 +546,7 @@ def _relacionados(datos, por_fila=18):
         filas.append({"titulo": titulo, "enlace": enlace, "libros": nuevos})
 
     if datos["serie"]:
-        libros, _ = cat.libros(serie=datos["serie"], orden="autor", por_pagina=por_fila)
+        libros, _ = cat.libros(serie=datos["serie"], orden="serie", por_pagina=por_fila)
         fila(f"Más de «{datos['serie']}»",
              url_for("paginas.inicio", serie=datos["serie"]), libros)
 
@@ -480,7 +593,7 @@ def libro(id_libro):
 
 
 @paginas.app_template_global("portada_url")
-def url_portada(libro, mini=False):
+def url_portada(libro, mini=False, ancho=None):
     """La dirección de la portada de un libro, con marca de versión.
 
     La marca (`v`) es lo que hace que al cambiar una portada se vea el cambio.
@@ -491,20 +604,45 @@ def url_portada(libro, mini=False):
     """
     marca = str(libro.get("modificado") or libro.get("anadido") or "")
     marca = re.sub(r"[^0-9]", "", marca)[:14] or "0"
-    return url_for("paginas.portada", id_libro=libro["id"],
-                   mini=1 if mini else None, v=marca)
+    ancho = ancho or (1 if mini else None)
+    return (_direccion("paginas.portada", libro["id"])
+            + (f"?mini={ancho}&v={marca}" if ancho else f"?v={marca}"))
+
+
+@paginas.app_template_global("ficha_url")
+def url_ficha(id_libro):
+    return _direccion("paginas.libro", id_libro)
+
+
+def _direccion(pantalla, id_libro):
+    """`url_for`, pero montando el molde una sola vez por petición.
+
+    Una pantalla de estantes pide unas quinientas direcciones que solo se
+    diferencian en el número: construirlas una a una era un tercio del tiempo.
+    """
+    moldes = g.setdefault("moldes", {})
+    if pantalla not in moldes:
+        moldes[pantalla] = url_for(pantalla, id_libro=987654321).split("987654321")
+    antes, despues = moldes[pantalla]
+    return f"{antes}{int(id_libro)}{despues}"
+
+
+# Los tamaños que se sirven: el de las rejillas y el de la portada grande de la
+# ficha. La original puede pesar un mega y en pantalla no se nota.
+ANCHOS = {1: 320, 2: 720}
 
 
 @paginas.route("/libro/<int:id_libro>/portada")
 def portada(id_libro):
-    datos = catalogo().libro(id_libro)
+    # La ficha básica y no la entera: una pantalla pide medio centenar de estas.
+    datos = catalogo().fichas_basicas([id_libro]).get(id_libro)
     if not datos:
         abort(404)
     ruta = ficheros.ruta_portada(catalogo().raiz, datos)
     if not ruta:
         return _portada_generada(datos)
     if request.args.get("mini"):
-        mini = _miniatura(datos, ruta)
+        mini = _miniatura(datos, ruta, ANCHOS.get(request.args.get("mini", type=int), 320))
         if mini:
             ruta = mini
     respuesta = send_file(str(ruta), conditional=True)
@@ -541,10 +679,15 @@ def _miniatura(datos, ruta_portada, ancho=320):
         if imagen.width > ancho:
             alto = max(1, int(imagen.height * ancho / imagen.width))
             imagen = imagen.resize((ancho, alto), Image.LANCZOS)
-        imagen.save(str(destino), "JPEG", quality=82, optimize=True)
-        # Las miniaturas viejas del mismo libro ya no sirven.
+        # A un lado y luego en su sitio: con dos peticiones a la vez, una podía
+        # servir la miniatura que la otra tenía a medio escribir.
+        with tempfile.NamedTemporaryFile(dir=carpeta, suffix=".tmp", delete=False) as provisional:
+            imagen.save(provisional, "JPEG", quality=82, optimize=True)
+        os.chmod(provisional.name, 0o644)
+        os.replace(provisional.name, destino)
+        # Las miniaturas de la portada anterior ya no sirven.
         for vieja in carpeta.glob(f"{datos['id']}_*"):
-            if vieja != destino:
+            if not vieja.name.startswith(f"{datos['id']}_{marca}_"):
                 vieja.unlink(missing_ok=True)
         return destino
     except Exception:
@@ -588,7 +731,10 @@ def descargar(id_libro, formato):
         abort(404, "Ese fichero no está en el disco.")
     autor = (datos["autores"] or ["Autor desconocido"])[0]
     nombre = f"{ficheros.nombre_valido(datos['titulo'], chars=120)} - {autor}.{formato.lower()}"
-    return send_file(str(ruta), as_attachment=True, download_name=nombre)
+    # `?ver=1` es para el visor de PDF: marcado como descarga, el navegador lo
+    # baja en vez de enseñarlo. Solo el PDF: un HTML abierto así podría ejecutar.
+    ver = bool(request.args.get("ver")) and formato.lower() == "pdf"
+    return send_file(str(ruta), as_attachment=not ver, download_name=nombre)
 
 
 # -------------------------------------------------------------------- edición
@@ -622,12 +768,13 @@ def editar(id_libro):
         "etiquetas": lista_de(formulario.get("etiquetas", "")),
         "idiomas": [i.lower() for i in lista_de(formulario.get("idiomas", ""))],
         "descripcion": formulario.get("descripcion", "").strip(),
-        "valoracion": int(formulario.get("valoracion") or 0),
+        "valoracion": formulario.get("valoracion", 0, type=int),
         "identificadores": identificadores,
     }
-    publicado = fecha_calibre(formulario.get("publicado"))
-    if publicado:
-        cambios["publicado"] = publicado
+    if "publicado" in formulario:
+        # Vaciar la fecha es borrarla, y para Calibre «sin fecha» es el año 101.
+        cambios["publicado"] = (fecha_calibre(formulario["publicado"])
+                                or "0101-01-01 00:00:00+00:00")
 
     imagen = None
     subida = request.files.get("portada")
@@ -677,7 +824,11 @@ def accion(id_libro, nombre):
         flash("Metadatos escritos dentro de los ficheros del libro.", "ok")
 
     elif nombre == "borrar":
+        cubierta = ficheros.ruta_portada(catalogo().raiz, datos)
+        imagen = cubierta.read_bytes() if cubierta else None
         titulo = biblioteca().borrar_libro(id_libro)
+        if not ajustes().servidor:
+            current_app.config["LECTURAS"].al_borrar_libro(datos, imagen)
         flash(f"Borrado: {titulo}", "ok")
         return redirect(url_for("paginas.inicio"))
 
@@ -769,11 +920,35 @@ def subir():
 def _destino_de_conversion(formulario):
     destino = formulario.get("destino", "biblioteca")
     carpeta = None
-    if destino == "carpeta":
+    # Dejarlo en una carpeta es cosa del portátil: en el NAS sería dejar que un
+    # formulario escribiera en cualquier sitio del servidor.
+    if destino == "carpeta" and ajustes().modo == "local":
         carpeta = (formulario.get("carpeta") or ajustes().carpeta_descargas or "").strip()
         if not carpeta:
             raise ErrorCatalogo("Dime en qué carpeta dejo los libros convertidos.")
     return destino, carpeta
+
+
+def _formato_de_salida(formulario):
+    formato = formulario.get("formato", "epub").lower()
+    if formato not in ficheros.FORMATOS_SALIDA:
+        raise ErrorCatalogo(f"No sé convertir a {formato.upper()}.")
+    return formato
+
+
+def _resultado_de_conversion(trabajo, datos, ruta, formato, destino):
+    """Apunta el resultado: un enlace al libro, o el fichero para descargarlo.
+
+    El Markdown no se guarda dentro del libro (no es un formato de libro), así
+    que se ofrece siempre para descargar; antes se quedaba en una carpeta
+    temporal del servidor y no se decía dónde.
+    """
+    if destino == "descarga" or (formato == "md" and destino != "carpeta"):
+        guardado = _guardar_para_descargar(trabajo, ruta)
+        trabajo.resultados.append({"texto": guardado.name, "descarga": guardado.name})
+    else:
+        trabajo.resultados.append({"texto": f"{datos['titulo']} → {formato.upper()}",
+                                   "libro": datos["id"]})
 
 
 @paginas.route("/libro/<int:id_libro>/convertir", methods=["POST"])
@@ -782,7 +957,7 @@ def convertir(id_libro):
     datos = catalogo().libro(id_libro)
     if not datos:
         abort(404)
-    formato = request.form.get("formato", "epub").lower()
+    formato = _formato_de_salida(request.form)
     destino, carpeta = _destino_de_conversion(request.form)
     origen = request.form.get("origen") or None
 
@@ -799,12 +974,7 @@ def convertir(id_libro):
             trabajo.estado = "fallado"
             trabajo.anotar(mensaje)
             return
-        if destino == "descarga" and ruta:
-            guardado = _guardar_para_descargar(trabajo, ruta)
-            trabajo.resultados.append({"texto": guardado.name, "descarga": guardado.name})
-        else:
-            trabajo.resultados.append({"texto": f"{datos['titulo']} → {formato.upper()}",
-                                       "libro": id_libro})
+        _resultado_de_conversion(trabajo, datos, ruta, formato, destino)
         trabajo.anotar("Listo.")
 
     encolar(trabajo, tarea)
@@ -812,10 +982,16 @@ def convertir(id_libro):
 
 
 def _guardar_para_descargar(trabajo, ruta):
+    barrer_temporales(ajustes())
     carpeta = ajustes().temporales / trabajo.id
     carpeta.mkdir(parents=True, exist_ok=True)
-    destino = carpeta / Path(ruta).name
+    ruta = Path(ruta)
+    destino = carpeta / ruta.name
+    if destino.exists():             # dos libros con el mismo título y autor
+        destino = carpeta / f"{ruta.stem} ({len(list(carpeta.iterdir())) + 1}){ruta.suffix}"
     shutil.move(str(ruta), str(destino))
+    if ruta.parent.name.startswith("vidalibre-"):
+        shutil.rmtree(ruta.parent, ignore_errors=True)
     return destino
 
 
@@ -841,7 +1017,7 @@ def convertir_en_bloque():
         )
 
     comprobar_escritura()
-    formato = request.form.get("formato", "epub").lower()
+    formato = _formato_de_salida(request.form)
     destino, carpeta = _destino_de_conversion(request.form)
     ids = [int(i) for i in request.form.getlist("ids") if i.isdigit()]
     if not ids:
@@ -877,10 +1053,10 @@ def convertir_en_bloque():
                     guardar=(destino == "biblioteca"), carpeta_salida=carpeta,
                 )
             except Exception as ex:
-                ok, mensaje = False, str(ex)
+                ok, ruta, mensaje = False, None, str(ex)
             if ok:
                 bien += 1
-                trabajo.resultados.append({"texto": datos["titulo"], "libro": id_libro})
+                _resultado_de_conversion(trabajo, datos, ruta, formato, destino)
             else:
                 fallidos += 1
                 trabajo.anotar(f"Falló: {datos['titulo']} — {mensaje[:120]}")
@@ -1087,6 +1263,8 @@ def cancelar_trabajo(id_trabajo):
 
 @paginas.route("/trabajos/<id_trabajo>/descargar/<nombre>")
 def descargar_resultado(id_trabajo, nombre):
+    if not re.fullmatch(r"[0-9a-f]{12}", id_trabajo):
+        abort(404)
     ruta = ajustes().temporales / id_trabajo / os.path.basename(nombre)
     if not ruta.is_file():
         abort(404, "Ese fichero ya no está: los convertidos sueltos se borran solos.")
@@ -1099,15 +1277,16 @@ def aparato():
     if not ajustes().con_dispositivo:
         return render_template("dispositivo_no.html")
     aparatos = [sincronizacion.info(a) for a in sincronizacion.detectar()]
+    contenido = {a["ruta"]: sincronizacion.libros_en_el_aparato(a) for a in aparatos}
     for datos in aparatos:
-        datos["libros"] = len(sincronizacion.libros_en_el_aparato(datos))
+        datos["libros"] = len(contenido[datos["ruta"]])
     return render_template(
         "dispositivo.html",
         aparatos=aparatos,
         # Enchufados pero sin montar: sin esto la pantalla sale vacía y parece
         # que el lector no está, cuando lo que pasa es que falta un paso.
         apagados=dispositivo.sin_montar(),
-        contenido={a["ruta"]: sincronizacion.libros_en_el_aparato(a) for a in aparatos},
+        contenido=contenido,
         ultimos=catalogo().libros(orden="reciente", por_pagina=24)[0],
     )
 
@@ -1287,16 +1466,18 @@ def portadas_del_aparato():
 # por estar la biblioteca en una carpeta de red. Ver `puente.py`.
 @paginas.route("/api/posicion", methods=["POST"])
 def api_posicion():
-    from . import lector
-
     comprobar_escritura()
     cuerpo = request.get_json(silent=True) or {}
-    id_libro = int(cuerpo.get("libro") or 0)
-    if not catalogo().libro(id_libro):
+    try:
+        id_libro = int(cuerpo.get("libro") or 0)
+        fraccion = float(cuerpo.get("fraccion") or 0)
+    except (TypeError, ValueError):
+        abort(400, "La posición no es válida.")
+    if not catalogo().fichas_basicas([id_libro]):
         abort(404)
     lector.guardar_posicion(
-        catalogo(), id_libro, (cuerpo.get("formato") or "EPUB"),
-        str(cuerpo.get("posicion") or "")[:400], cuerpo.get("fraccion") or 0,
+        catalogo(), id_libro, str(cuerpo.get("formato") or "EPUB"),
+        str(cuerpo.get("posicion") or "")[:400], fraccion,
     )
     return jsonify({"guardado": True})
 
@@ -1311,8 +1492,13 @@ def api_registrar_formato():
     """
     comprobar_escritura()
     cuerpo = request.get_json(silent=True) or {}
-    id_libro = int(cuerpo.get("libro") or 0)
-    formato = (cuerpo.get("formato") or "").lower().lstrip(".")
+    try:
+        id_libro = int(cuerpo.get("libro") or 0)
+    except (TypeError, ValueError):
+        abort(400)
+    formato = str(cuerpo.get("formato") or "").lower().lstrip(".")
+    if not re.fullmatch(r"[a-z0-9]{1,8}", formato):
+        abort(400)
     datos = catalogo().libro(id_libro)
     if not datos or not formato:
         abort(404)
@@ -1337,6 +1523,167 @@ def api_registrar_formato():
     except OSError:
         pass
     return jsonify({"registrado": True, "formato": formato.upper()})
+
+
+# ------------------------------------------------------------ buscador rápido
+@paginas.route("/api/buscar")
+def api_buscar():
+    """Lo que sale mientras se escribe en el buscador (Ctrl+K)."""
+    consulta = request.args.get("q", "").strip()
+    ids = catalogo().buscar_ids(consulta, limite=8)
+    fichas = catalogo().libros_por_ids(ids)
+    leido = lector.posiciones_de_libros(catalogo(), ids)
+    libros = [{
+        "titulo": f["titulo"], "autores": ", ".join(f["autores"]),
+        "serie": f"{f['serie']} · {ficheros.indice_de_serie(f)}" if f["serie"] else "",
+        "leido": round((leido.get(f["id"]) or 0) * 100),
+        "portada": url_portada(f, mini=True),
+        "url": url_for("paginas.libro", id_libro=f["id"]),
+        "leer": url_for("lector.leer", id_libro=f["id"]) if "EPUB" in f["formatos"] else "",
+    } for f in (fichas[i] for i in ids if i in fichas)]
+
+    # Y los estantes que se llamen así: buscar «verne» y poder ir a todo Verne.
+    aguja, estantes = aplanar(consulta), []
+    if len(aguja) > 1:
+        for tipo, (nombre, parametro) in CATEGORIAS.items():
+            if tipo == "idiomas":
+                continue
+            iguales = [e for e in catalogo().categoria(tipo) if aguja in aplanar(e["nombre"])]
+            iguales.sort(key=lambda e: -e["libros"])
+            estantes += [{"nombre": e["nombre"], "tipo": nombre.lower(), "libros": e["libros"],
+                          "url": url_for("paginas.inicio", **{parametro: e["nombre"]})}
+                         for e in iguales[:3]]
+    return jsonify({"libros": libros, "estantes": estantes[:6]})
+
+
+@paginas.route("/sorpresa")
+def sorpresa():
+    """Un libro al azar de los que no has leído, para cuando no sabes qué coger."""
+    ids = catalogo().ids_filtrados(**_filtro_de_estado("sin-leer")) or catalogo().ids_filtrados()
+    if not ids:
+        flash("Todavía no hay ningún libro.", "aviso")
+        return redirect(url_for("paginas.inicio"))
+    return redirect(url_for("paginas.libro", id_libro=random.choice(ids), sorpresa=1))
+
+
+# ------------------------------------------------------------ varios de golpe
+@paginas.route("/en-bloque", methods=["POST"])
+def en_bloque():
+    """Lo que se hace con los libros marcados en una lista."""
+    comprobar_escritura()
+    que = request.form.get("que", "")
+    ids = [int(i) for i in request.form.getlist("ids") if i.isdigit()][:2000]
+    vuelta = request.form.get("volver") or ""
+    if not vuelta.startswith("/") or vuelta.startswith(("//", "/\\")):
+        vuelta = url_for("paginas.inicio")
+    if not ids:
+        flash("No has marcado ningún libro.", "aviso")
+        return redirect(vuelta)
+
+    if que in ("poner-etiqueta", "quitar-etiqueta"):
+        etiquetas = lista_de(request.form.get("etiqueta", ""))
+        if not etiquetas:
+            flash("Escribe la etiqueta.", "aviso")
+        elif not catalogo_escribible():
+            avisar_de_puente()
+        else:
+            poner = que == "poner-etiqueta"
+            cuantos = biblioteca().cambiar_etiquetas(
+                ids, poner=etiquetas if poner else (), quitar=() if poner else etiquetas)
+            flash(f"{'Puesta' if poner else 'Quitada'} «{', '.join(etiquetas)}» en {cuantos} "
+                  f"libro{'' if cuantos == 1 else 's'}.", "ok")
+    elif que == "quiero":
+        if ajustes().servidor:
+            avisar_de_puente()
+        else:
+            diario, nuevos = current_app.config["LECTURAS"], 0
+            for datos in catalogo().libros_por_ids(ids).values():
+                nuevos += bool(diario.quiero(diario.asegurar_obra_de_libro(datos)["id"]))
+            flash(f"{nuevos} libro{'' if nuevos == 1 else 's'} más en «Quiero leer».", "ok")
+    else:
+        abort(400)
+    return redirect(vuelta)
+
+
+@paginas.route("/estantes/<tipo>/renombrar", methods=["POST"])
+def renombrar_estante(tipo):
+    """Cambiar el nombre de un autor, serie, etiqueta o editorial en todos sus
+    libros. Si el nombre nuevo ya existe, se juntan: así se arregla «Scifi» y
+    «Ciencia ficción»."""
+    comprobar_escritura()
+    if tipo not in CATEGORIAS or tipo == "idiomas":
+        abort(404)
+    if not catalogo_escribible():
+        avisar_de_puente()
+        return redirect(url_for("paginas.estantes", tipo=tipo))
+    viejo, nuevo = request.form.get("viejo", ""), request.form.get("nuevo", "").strip()
+    if not nuevo or nuevo == viejo:
+        flash("Escribe un nombre distinto.", "aviso")
+        return redirect(url_for("paginas.estantes", tipo=tipo))
+    if tipo == "autores":
+        # Mueve una carpeta por libro: a la cola, que puede llevar un rato.
+        trabajo = Trabajo(f"{viejo} → {nuevo}", tipo="renombrar",
+                          pasos=len(catalogo().ids_filtrados(autor=viejo)))
+
+        def tarea(trabajo):
+            cuantos = biblioteca().renombrar(tipo, viejo, nuevo, trabajo)
+            trabajo.anotar(f"Listo: {cuantos} libro(s).")
+
+        encolar(trabajo, tarea)
+        return redirect(url_for("paginas.trabajos", destacado=trabajo.id))
+    cuantos = biblioteca().renombrar(tipo, viejo, nuevo)
+    flash(f"«{viejo}» ahora es «{nuevo}» en {cuantos} libro{'' if cuantos == 1 else 's'}.", "ok")
+    return redirect(url_for("paginas.estantes", tipo=tipo))
+
+
+# ------------------------------------------------------------------ revisión
+@paginas.route("/revision")
+def revision():
+    """Lo que hay que arreglar en la biblioteca: repetidos, sin portada, sin
+    sinopsis, sin etiquetas y ficheros que ya no están."""
+    cat = catalogo()
+    fichas = cat.libros_por_ids(cat.ids_filtrados(orden="titulo"))
+    grupos, sin_fichero = {}, []
+    for f in fichas.values():
+        autor = lecturas.normalizar(f["autores"][0]) if f["autores"] else ""
+        clave = (lecturas.normalizar(fuentes.limpiar_titulo(f["titulo"])),
+                 " ".join(sorted(autor.split())), lecturas.normalizar(f["serie"] or ""),
+                 # Dos tomos de una serie se pueden llamar igual y no ser el mismo.
+                 ficheros.indice_de_serie(f) if f["serie"] else 0)
+        grupos.setdefault(clave, []).append(f)
+        faltan = [x["formato"] for x in f["ficheros"]
+                  if not ficheros.ruta_fichero(cat.raiz, f, x["formato"]).is_file()]
+        if faltan or not f["ficheros"]:
+            sin_fichero.append({**f, "faltan": faltan})
+    return render_template(
+        "revision.html",
+        repetidos=[g for g in grupos.values() if len(g) > 1],
+        faltas=[
+            ("Sin portada", [f for f in fichas.values() if not f["tiene_portada"]]),
+            ("Sin sinopsis", [f for f in fichas.values() if not f["descripcion"]]),
+            ("Sin etiquetas", [f for f in fichas.values() if not f["etiquetas"]]),
+        ],
+        sin_fichero=sin_fichero, total=len(fichas),
+    )
+
+
+# --------------------------------------------------------------- sin conexión
+@paginas.route("/sw.js")
+def obrero():
+    """El programita que el navegador deja instalado para poder leer sin red.
+
+    Se sirve desde la raíz porque solo puede atender lo que cuelga de su propia
+    dirección, y con la versión dentro para que se renueve al actualizar.
+    """
+    texto = (Path(current_app.static_folder) / "obrero.js").read_text(encoding="utf-8")
+    respuesta = Response(texto.replace("__VERSION__", __version__), mimetype="text/javascript")
+    respuesta.headers["Cache-Control"] = "no-cache"
+    return respuesta
+
+
+@paginas.route("/sin-conexion")
+def sin_conexion():
+    return render_template("sin_conexion.html")
 
 
 # --------------------------------------------------------------------- estado

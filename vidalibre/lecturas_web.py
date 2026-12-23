@@ -7,7 +7,7 @@ ninguno sería el bueno. Desde allí estas pantallas llevan a la de casa.
 
 from __future__ import annotations
 
-from flask import (Blueprint, abort, current_app, flash, jsonify, redirect,
+from flask import (Blueprint, abort, current_app, flash, g, jsonify, redirect,
                    render_template, request, send_file, url_for)
 
 from . import ficheros, fuentes, lector, puede_escribir
@@ -76,11 +76,21 @@ def url_obra(obra):
     return url_for("lecturas.obra", id_obra=obra.get("obra") or obra["id"])
 
 
+def _preparar_portadas(*listas):
+    """Pide de una vez las fichas de todos los libros que va a enseñar la
+    pantalla. Sin esto el diario hacía una consulta entera por cada fila."""
+    ids = {l["libro"] for lista in listas for l in lista if l.get("libro")}
+    g.fichas_diario = _catalogo().fichas_basicas(ids)
+
+
 def portada_obra(obra, mini=True):
     if obra.get("libro"):
         from .web import url_portada
 
-        datos = _catalogo().libro(obra["libro"])
+        fichas = g.get("fichas_diario")
+        if fichas is None or obra["libro"] not in fichas:
+            fichas = _catalogo().fichas_basicas([obra["libro"]])
+        datos = fichas.get(obra["libro"])
         if datos:
             return url_portada(datos, mini=mini)
     return url_for("lecturas.portada", id_obra=obra.get("obra") or obra["id"])
@@ -124,8 +134,8 @@ def _sin_leer():
         total = _catalogo().resumen()["libros"]
     except Exception:
         return 0
-    hechos = {l["libro"] for estado in ("leido", "abandonado")
-              for l in registro().por_estado(estado) if l.get("libro")}
+    estados = registro().ids_por_estado()
+    hechos = estados["leido"] | estados["abandonado"]
     return max(0, total - len(hechos))
 
 
@@ -143,8 +153,7 @@ def _coincidencias():
             libros, _ = _catalogo().libros(busqueda=consulta, por_pagina=6)
         except Exception:
             continue
-        for libro in libros:
-            completo = _catalogo().libro(libro["id"]) or libro
+        for completo in _catalogo().libros_por_ids([l["id"] for l in libros]).values():
             if misma_obra(obra["titulo"], obra["autores"], completo["titulo"], completo["autores"],
                           obra.get("isbn"), (completo.get("identificadores") or {}).get("isbn")):
                 salida.append({"obra": obra, "libro": completo})
@@ -195,6 +204,7 @@ def contexto_libro(datos):
         "aqui": True, "obra": obra, "lecturas": lecturas, "actual": actual,
         "leyendo": leyendo, "quiero": quiero, "externas": externas,
         "apertura": apertura, "contador": cuenta, "hoy": hoy().isoformat(),
+        "anotaciones": registro().anotaciones(datos["id"]),
     }
 
 
@@ -213,32 +223,38 @@ def panel():
         lectura["dias"] = (hoy() - empezado).days + 1 if empezado else None
 
     # Libros que se han abierto en el lector (más del 5 %) sin apuntarlos.
-    en_marcha_ids = {l["libro"] for l in leyendo if l.get("libro")}
-    hechos = {l["libro"] for e in ("leido", "abandonado") for l in reg.por_estado(e)
-              if l.get("libro")}
+    estados = reg.ids_por_estado()
+    en_marcha_ids = estados["leyendo"]
+    hechos = estados["leido"] | estados["abandonado"]
     aperturas = reg.aperturas()
     propuestas = []
-    for apunte in lector.en_marcha(_catalogo(), limite=8):
-        if apunte["id"] in en_marcha_ids or apunte["id"] in hechos or apunte["fraccion"] < 0.05:
-            continue
-        datos = _catalogo().libro(apunte["id"])
+    apuntes = [a for a in lector.en_marcha(_catalogo(), limite=60)
+               if a["id"] not in en_marcha_ids | hechos and a["fraccion"] >= 0.05][:8]
+    fichas = _catalogo().libros_por_ids([a["id"] for a in apuntes])
+    for apunte in apuntes:
+        datos = fichas.get(apunte["id"])
         if datos:
             propuestas.append({**datos, "fraccion": apunte["fraccion"],
                                "desde": aperturas.get(apunte["id"])})
 
     # Lo que ya has leído o soltado no se recomienda, aunque venga en la lista.
-    fuera_de_juego = hechos | {l["libro"] for l in reg.por_estado("leyendo") if l.get("libro")}
+    fuera_de_juego = hechos | en_marcha_ids
     recomendaciones = [r for r in reg.recomendaciones()
                        if not (r["libro"] and r["libro"] in fuera_de_juego)]
+    sin_resena, quiero, historial = reg.sin_resena(), reg.por_estado("quiero"), reg.historial()
+    _preparar_portadas(leyendo, sin_resena, quiero, recomendaciones,
+                       *[anio["lecturas"] for anio in historial])
     return render_template(
         "lecturas.html",
         seccion="lecturas",
+        numeros=reg.estadisticas(),
+        subrayados=len(reg.anotaciones()),
         contador=contador(),
         leyendo=leyendo,
         propuestas=propuestas,
-        sin_resena=reg.sin_resena(),
-        quiero=reg.por_estado("quiero"),
-        historial=reg.historial(),
+        sin_resena=sin_resena,
+        quiero=quiero,
+        historial=historial,
         coincidencias=_coincidencias(),
         para_ti_biblioteca=[r for r in recomendaciones if r["tipo"] == "biblioteca"],
         para_ti_comprar=[r for r in recomendaciones if r["tipo"] == "comprar"],
@@ -577,7 +593,7 @@ def recomendacion(id_recomendacion, accion):
             imagen = None
             if rec["portada_url"]:
                 try:
-                    imagen = fuentes.traer_portada(rec["portada_url"])
+                    imagen = fuentes.traer_portada(rec["portada_url"], solo_conocidos=False)
                 except fuentes.ErrorFuente:
                     imagen = None
             obra = reg.crear_de_fuera({

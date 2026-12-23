@@ -27,7 +27,9 @@ import posixpath
 import re
 import threading
 import time
+import unicodedata
 import zipfile
+import zlib
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -99,8 +101,11 @@ class LibroEpub:
         self.marca = datos.st_mtime
         self.tamano = datos.st_size
         self.carpeta_medidas = Path(carpeta_medidas) if carpeta_medidas else None
-        with zipfile.ZipFile(self.ruta) as zip_libro:
-            self._cargar(zip_libro)
+        try:
+            with zipfile.ZipFile(self.ruta) as zip_libro:
+                self._cargar(zip_libro)
+        except (zipfile.BadZipFile, zlib.error, EOFError, OSError) as ex:
+            raise ErrorLector("El fichero está dañado: no se puede abrir como EPUB.") from ex
 
     # ------------------------------------------------------------- estructura
     def _cargar(self, zip_libro):
@@ -115,7 +120,10 @@ class LibroEpub:
         self.ruta_opf = raiz.get("full-path")
         self.base = posixpath.dirname(self.ruta_opf)
 
-        opf = ElementTree.fromstring(zip_libro.read(self.ruta_opf))
+        try:
+            opf = ElementTree.fromstring(zip_libro.read(self.ruta_opf))
+        except (KeyError, ElementTree.ParseError) as ex:
+            raise ErrorLector("El índice interno del EPUB falta o está roto.") from ex
         metadatos = opf.find(f"{NS_OPF}metadata")
         self.titulo = self._primero(metadatos, f"{NS_DC}title") or self.ruta.stem
         self.autor = self._primero(metadatos, f"{NS_DC}creator") or ""
@@ -292,8 +300,11 @@ class LibroEpub:
         if not 0 <= numero < len(self.capitulos):
             raise ErrorLector("Ese capítulo no existe.")
         pieza = self.capitulos[numero]
-        with zipfile.ZipFile(self.ruta) as zip_libro:
-            crudo = zip_libro.read(pieza["ruta"]).decode("utf-8", "replace")
+        try:
+            with zipfile.ZipFile(self.ruta) as zip_libro:
+                crudo = zip_libro.read(pieza["ruta"]).decode("utf-8", "replace")
+        except (KeyError, zipfile.BadZipFile, zlib.error, OSError) as ex:
+            raise ErrorLector("Falta ese capítulo dentro del EPUB.") from ex
         carpeta = posixpath.dirname(pieza["ruta"])
 
         hojas = []
@@ -389,7 +400,7 @@ class LibroEpub:
         with zipfile.ZipFile(self.ruta) as zip_libro:
             try:
                 datos = zip_libro.read(ruta)
-            except KeyError:
+            except (KeyError, zlib.error):
                 raise ErrorLector("Ese fichero no está dentro del libro.") from None
         tipo = TIPOS.get(os.path.splitext(ruta)[1].lower(), "application/octet-stream")
         if tipo == "text/css":
@@ -402,7 +413,7 @@ class LibroEpub:
     def buscar(self, texto, maximo=60):
         """Busca en todo el libro. Lee de capítulo en capítulo: en ningún
         momento tiene el libro entero en memoria."""
-        aguja = (texto or "").strip().lower()
+        aguja = _plegar((texto or "").strip())
         if len(aguja) < 3:
             return []
         resultados = []
@@ -414,7 +425,7 @@ class LibroEpub:
                     continue
                 cuerpo = _RE_CUERPO.search(crudo)
                 plano = _texto_plano(cuerpo.group(1) if cuerpo else crudo)
-                minusculas = plano.lower()
+                minusculas = _plegar(plano)
                 desde = 0
                 while len(resultados) < maximo:
                     posicion = minusculas.find(aguja, desde)
@@ -432,6 +443,16 @@ class LibroEpub:
                 if len(resultados) >= maximo:
                     break
         return resultados
+
+
+def _plegar(texto):
+    """Minúsculas y sin tildes, **letra por letra**: el resultado mide lo mismo
+    que el original, así que una posición en uno vale en el otro."""
+    tabla = {}
+    for letra in set(texto):
+        simple = unicodedata.normalize("NFKD", letra)[:1].lower()
+        tabla[ord(letra)] = simple if len(simple) == 1 else letra
+    return texto.translate(tabla)
 
 
 # ------------------------------------------------------------------- memoria

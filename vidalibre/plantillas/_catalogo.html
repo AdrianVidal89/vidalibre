@@ -1,34 +1,34 @@
 {# El trozo de abajo de la biblioteca: todos los libros, sueltos o repartidos
    en estantes. Se pinta dentro de la página y también se sirve solo, para
    poder cambiar el agrupamiento sin recargar nada más. #}
-{% from "_rejilla.html" import rejilla, carrusel %}
+{% from "_rejilla.html" import rejilla, carrusel, elegir_orden with context %}
 <div class="estante-cabeza">
   <h2>Todos los libros <span class="cuantos">{{ total }}</span></h2>
   <div class="agrupar" role="group" aria-label="Agrupar los libros">
-    <span>Agrupar por</span>
+    <div class="segmentos">
     {% for clave, etiqueta in grupos_posibles.items() %}
-      <a class="chip {% if agrupar == clave %}activo{% endif %}"
-         href="{{ url_for('paginas.inicio', agrupar=clave if clave != 'nada' else none) }}"
+      <a href="{{ url_for('paginas.inicio', agrupar=clave if clave != 'nada' else none) }}"
          data-agrupar="{{ clave }}"
          {% if agrupar == clave %}aria-current="true"{% endif %}>{{ etiqueta }}</a>
     {% endfor %}
-    {% if agrupar == 'nada' %}
-    <select onchange="location = this.value" aria-label="Ordenar">
-      {% for clave, etiqueta in [('reciente','Lo último'), ('titulo','Título'), ('autor','Autor'), ('serie','Serie'), ('publicacion','Publicación'), ('modificado','Modificado'), ('antiguo','Lo más viejo')] %}
-      <option value="{{ url_for('paginas.inicio', orden=clave) }}"
-              {% if orden == clave %}selected{% endif %}>{{ etiqueta }}</option>
-      {% endfor %}
-    </select>
+    </div>
+    {% if agrupar == 'nada' %}{{ elegir_orden(orden) }}
+    {% if libros and not ajustes.solo_lectura %}<button type="button" class="suave" data-seleccionar>Seleccionar</button>{% endif %}
     {% endif %}
   </div>
 </div>
 
 {% if agrupar == 'nada' %}
   {% if libros %}
-    {{ rejilla(libros, lecturas) }}
+    {{ rejilla(libros, lecturas, estados) }}
   {% else %}
-    <p class="vacio">Todavía no hay ningún libro.
-      <a href="{{ url_for('paginas.subir') }}">Sube el primero</a>.</p>
+    <div class="hueco">
+      {{ icono('libros') }}
+      <h3>Todavía no hay ningún libro</h3>
+      <p>Sube los tuyos o tráete alguno de dominio público.</p>
+      <p><a class="boton principal" href="{{ url_for('paginas.subir') }}">Subir libros</a>
+         <a class="boton" href="{{ url_for('paginas.descubrir') }}">Descubrir</a></p>
+    </div>
   {% endif %}
 {% else %}
   {% for grupo in grupos %}
@@ -37,7 +37,7 @@
       <h3>{{ grupo.nombre }}
         <span class="cuantos">{% if grupo.detalle %}{{ grupo.detalle }} · {% endif %}{{ grupo.libros }} libro{{ '' if grupo.libros == 1 else 's' }}</span>
       </h3>
-      <a href="{{ grupo.url }}">Verlos todos →</a>
+      <a href="{{ grupo.url }}">Verlos todos {{ icono('adelante') }}</a>
     </div>
     {{ carrusel(grupo.libros_muestra) }}
   </section>
@@ -47,13 +47,13 @@
 {% endif %}
 
 {% if paginas_totales > 1 %}
-<nav class="paginacion">
+<nav class="paginacion" aria-label="Páginas">
   {% if pagina > 1 %}
-    <a class="boton suave" href="{{ url_for('paginas.inicio', agrupar=agrupar if agrupar != 'nada' else none, orden=orden, pagina=pagina-1) }}">← Anteriores</a>
+    <a class="boton" href="{{ url_for('paginas.inicio', agrupar=agrupar if agrupar != 'nada' else none, orden=orden, pagina=pagina-1) }}">{{ icono('atras') }} Anteriores</a>
   {% endif %}
   <span>{{ 'Grupos' if agrupar != 'nada' else 'Página' }} {{ pagina }} de {{ paginas_totales }}</span>
   {% if pagina < paginas_totales %}
-    <a class="boton suave" href="{{ url_for('paginas.inicio', agrupar=agrupar if agrupar != 'nada' else none, orden=orden, pagina=pagina+1) }}">Siguientes →</a>
+    <a class="boton" href="{{ url_for('paginas.inicio', agrupar=agrupar if agrupar != 'nada' else none, orden=orden, pagina=pagina+1) }}">Siguientes {{ icono('adelante') }}</a>
   {% endif %}
 </nav>
 {% endif %}

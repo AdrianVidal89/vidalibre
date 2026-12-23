@@ -24,6 +24,7 @@ Cómo se reconoce cada formato:
 
 from __future__ import annotations
 
+import os
 import re
 import struct
 import zipfile
@@ -42,8 +43,28 @@ def _resultado(tipo, detalle):
     return {"protegido": True, "tipo": tipo, "detalle": detalle}
 
 
+# Mirar un PDF son hasta 4 MB de disco, y la ficha de un libro lo hacía en cada
+# visita. Un fichero que no ha cambiado no ha podido ganar ni perder el candado.
+_vistos = {}
+
+
 def estado(ruta):
     """¿Este fichero tiene DRM? Devuelve un diccionario, nunca lanza."""
+    if not ruta:
+        return SIN_CANDADO
+    try:
+        datos = os.stat(ruta)
+    except OSError:
+        return SIN_CANDADO
+    clave = (str(ruta), datos.st_mtime_ns, datos.st_size)
+    if clave not in _vistos:
+        if len(_vistos) > 2000:
+            _vistos.clear()
+        _vistos[clave] = _mirar(ruta)
+    return _vistos[clave]
+
+
+def _mirar(ruta):
     ruta = Path(ruta)
     try:
         if not ruta.is_file():
