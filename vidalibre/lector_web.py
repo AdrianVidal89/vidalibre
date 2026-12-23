@@ -56,8 +56,16 @@ def _abrir(datos):
     _preparar_cache()
     try:
         return _LIBROS.abrir(ruta)
-    except ErrorLector:
+    except (ErrorLector, OSError):
         return None
+
+
+# Lo que puede hacer una página del libro dentro de su marco: pintarse, y nada
+# más. Ni guiones ni conexiones, aunque el EPUB los traiga y se escapen del
+# filtro. El lector sigue mandando sobre ella porque sus guiones están fuera.
+_CANDADO = ("default-src 'none'; img-src 'self' data:; media-src 'self' data:; "
+            "style-src 'self' 'unsafe-inline'; font-src 'self' data:; "
+            "form-action 'none'; base-uri 'none'; frame-ancestors 'self'")
 
 
 @paginas_lector.route("/libro/<int:id_libro>/leer")
@@ -84,6 +92,8 @@ def leer(id_libro):
     except ErrorLector as ex:
         return render_template("lector_preparar.html", libro=datos, error=str(ex))
 
+    from .web import url_portada
+
     posicion = lector.leer_posicion(_catalogo(), id_libro, formato) or {}
     _apuntar_apertura(id_libro)
     return render_template(
@@ -107,11 +117,17 @@ def leer(id_libro):
             "autor": libro.autor or ", ".join(datos["autores"]),
             "idioma": libro.idioma,
             "capitulo_inicial": request.args.get("cap", type=int),
+            "portada": url_portada(datos, mini=True),
+            "generado": int(time.time() * 1000),
+            "obrero": url_for("paginas.obrero"),
             "posicion": posicion.get("posicion") or "",
             "fraccion": posicion.get("fraccion") or 0,
             "fracciones": [c.get("fraccion", 0) for c in libro.capitulos],
             "palabras_capitulo": [c.get("palabras", 0) for c in libro.capitulos],
             "indice": libro.indice,
+            "anotaciones": url_for("notas.del_libro", id_libro=id_libro),
+            "sesion": url_for("notas.sesion", id_libro=id_libro),
+            "solo_lectura": _ajustes().solo_lectura,
         }, ensure_ascii=False),
     )
 
@@ -152,6 +168,7 @@ def pagina(id_libro, numero):
     respuesta = Response(render_template("lector_pagina.html", cap=capitulo, libro=datos),
                          mimetype="text/html")
     respuesta.headers["Cache-Control"] = "private, max-age=600"
+    respuesta.headers["Content-Security-Policy"] = _CANDADO
     return respuesta
 
 
@@ -169,6 +186,7 @@ def recurso(id_libro, ruta):
         prefijo = url_for("lector.recurso", id_libro=id_libro, ruta="")
         contenido = contenido.replace(b"__RECURSO__", prefijo.encode("utf-8"))
     respuesta = Response(contenido, mimetype=tipo)
+    respuesta.headers["Content-Security-Policy"] = _CANDADO
     respuesta.headers["Cache-Control"] = "private, max-age=86400"
     return respuesta
 
@@ -181,7 +199,10 @@ def posicion(id_libro):
         return jsonify({"guardado": False})
     cuerpo = request.get_json(silent=True) or {}
     posicion_texto = str(cuerpo.get("posicion") or "")[:400]
-    fraccion = cuerpo.get("fraccion") or 0
+    try:
+        fraccion = float(cuerpo.get("fraccion") or 0)
+    except (TypeError, ValueError):
+        abort(400)
 
     if puede_escribir(_ajustes(), _catalogo()):
         lector.guardar_posicion(_catalogo(), id_libro, formato, posicion_texto, fraccion)

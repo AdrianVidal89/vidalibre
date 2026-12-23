@@ -74,12 +74,12 @@ class Biblioteca:
         """
         ruta_origen = Path(ruta_origen)
         avisos = []
-        datos = dict(metadatos or {})
-        if not datos.get("titulo") or not datos.get("autores"):
-            leidos = motor.leer_metadatos(ruta_origen)
-            for clave, valor in leidos.items():
-                if not datos.get(clave):
-                    datos[clave] = valor
+        # Todo lo lento, antes de abrir la transacción: leer el fichero arranca
+        # un Calibre, y mientras tanto nadie más podía escribir en el catálogo
+        # (ni siquiera apuntar por dónde se iba leyendo otro libro).
+        datos, cubierta = motor.leer_fichero(ruta_origen, con_portada=not portada)
+        datos.update({k: v for k, v in (metadatos or {}).items() if v})
+        imagen = portada or cubierta
         titulo = (datos.get("titulo") or ruta_origen.stem).strip()
         autores = [a for a in (datos.get("autores") or []) if a.strip()] or ["Autor desconocido"]
 
@@ -87,6 +87,17 @@ class Biblioteca:
         if candado["protegido"]:
             avisos.append(drm.mensaje(candado, "abrir"))
 
+        try:
+            id_libro = self._crear_libro(titulo, autores, datos, ruta_origen, extension, imagen,
+                                         avisos)
+        except OSError as ex:
+            raise ErrorCatalogo(f"No he podido guardar el fichero: {ex}") from ex
+        if mover:
+            ruta_origen.unlink(missing_ok=True)
+        self._opf(id_libro)
+        return id_libro, avisos
+
+    def _crear_libro(self, titulo, autores, datos, ruta_origen, extension, imagen, avisos):
         with self.catalogo.escribir() as cx:
             # El id hace falta para el nombre de la carpeta, y la carpeta para
             # mover el fichero: se crea la fila, se calcula la ruta y se corrige.
@@ -99,7 +110,7 @@ class Biblioteca:
                 "titulo": titulo,
                 "autores": autores,
                 "serie": datos.get("serie") or "",
-                "indice_serie": datos.get("indice_serie") or 1.0,
+                "indice_serie": datos.get("indice_serie"),
                 "editorial": datos.get("editorial") or "",
                 "etiquetas": datos.get("etiquetas") or [],
                 "idiomas": datos.get("idiomas") or [],
@@ -109,34 +120,33 @@ class Biblioteca:
                 **({"publicado": datos["publicado"]} if datos.get("publicado") else {}),
             })
 
-            carpeta = ficheros.asegurar_carpeta(self.raiz / ruta_rel)
-            base = ficheros.nombre_base(titulo, autores[0])
-            destino = carpeta / f"{base}.{extension.lower()}"
+            libro_parcial = {"id": id_libro, "ruta": ruta_rel}
             try:
-                if mover:
-                    shutil.move(str(ruta_origen), str(destino))
+                carpeta = ficheros.asegurar_carpeta(self.raiz / ruta_rel)
+                base = ficheros.nombre_base(titulo, autores[0])
+                destino = carpeta / f"{base}.{extension.lower()}"
+                # Se copia, no se mueve: si algo falla de aquí en adelante, el
+                # original sigue donde estaba y la carpeta a medias se borra.
+                shutil.copyfile(str(ruta_origen), str(destino))
+                self.catalogo.anadir_formato(
+                    cx, id_libro, extension, base, destino.stat().st_size
+                )
+                con_portada = False
+                if imagen:
+                    try:
+                        ficheros.guardar_portada(self.raiz, libro_parcial, imagen)
+                        con_portada = True
+                    except ErrorCatalogo:
+                        pass
+                if con_portada:
+                    self.catalogo.guardar_metadatos(cx, id_libro, {"tiene_portada": True})
                 else:
-                    shutil.copy2(str(ruta_origen), str(destino))
-            except OSError as ex:
-                raise ErrorCatalogo(f"No he podido guardar el fichero: {ex}") from ex
-            self.catalogo.anadir_formato(
-                cx, id_libro, extension, base, destino.stat().st_size
-            )
-
-            # Portada: la que venga dada, o la que traiga el libro dentro.
-            imagen = portada
-            if not imagen:
-                with tempfile.TemporaryDirectory() as tmp:
-                    imagen = motor.extraer_portada(destino, Path(tmp) / "cover.jpg")
-            if imagen:
-                libro_parcial = {"id": id_libro, "ruta": ruta_rel}
-                ficheros.guardar_portada(self.raiz, libro_parcial, imagen)
-                self.catalogo.guardar_metadatos(cx, id_libro, {"tiene_portada": True})
-            else:
-                avisos.append("El libro no traía imagen de cubierta: se ha quedado sin portada.")
-
-        self._opf(id_libro)
-        return id_libro, avisos
+                    avisos.append(
+                        "El libro no traía imagen de cubierta: se ha quedado sin portada.")
+            except Exception:
+                ficheros.borrar_carpeta_libro(self.raiz, libro_parcial)
+                raise
+        return id_libro
 
     def anadir_formato(self, id_libro, ruta_origen, extension, mover=False,
                        sustituir=True):
@@ -192,20 +202,28 @@ class Biblioteca:
                 id_libro, libro["ficheros"],
             )
 
-        with self.catalogo.escribir() as cx:
-            self.catalogo.guardar_metadatos(cx, id_libro, datos)
+        try:
+            with self.catalogo.escribir() as cx:
+                self.catalogo.guardar_metadatos(cx, id_libro, datos)
+                if cambia_carpeta:
+                    self.catalogo.fijar_ruta(cx, id_libro, nueva_rel)
+                    for fichero in libro["ficheros"]:
+                        self.catalogo.anadir_formato(
+                            cx, id_libro, fichero["formato"], nuevo_base, fichero["tamano"]
+                        )
+                if quitar_portada:
+                    ficheros.borrar_portada(self.raiz, {**libro, "ruta": nueva_rel})
+                    self.catalogo.guardar_metadatos(cx, id_libro, {"tiene_portada": False})
+                elif portada:
+                    ficheros.guardar_portada(self.raiz, {**libro, "ruta": nueva_rel}, portada)
+                    self.catalogo.guardar_metadatos(cx, id_libro, {"tiene_portada": True})
+        except Exception:
+            # El catálogo no lo ha aceptado: la carpeta vuelve a su sitio, o el
+            # libro quedaría apuntado en una ruta que ya no existe.
             if cambia_carpeta:
-                self.catalogo.fijar_ruta(cx, id_libro, nueva_rel)
-                for fichero in libro["ficheros"]:
-                    self.catalogo.anadir_formato(
-                        cx, id_libro, fichero["formato"], nuevo_base, fichero["tamano"]
-                    )
-            if quitar_portada:
-                ficheros.borrar_portada(self.raiz, {**libro, "ruta": nueva_rel})
-                self.catalogo.guardar_metadatos(cx, id_libro, {"tiene_portada": False})
-            elif portada:
-                ficheros.guardar_portada(self.raiz, {**libro, "ruta": nueva_rel}, portada)
-                self.catalogo.guardar_metadatos(cx, id_libro, {"tiene_portada": True})
+                ficheros.deshacer_mover(self.raiz, nueva_rel, libro["ruta"], nuevo_base,
+                                        libro["ficheros"])
+            raise
 
         actualizado = self._opf(id_libro)
 
@@ -259,9 +277,10 @@ class Biblioteca:
             raise ErrorCatalogo(
                 "Es el único fichero del libro. Para quitarlo, borra el libro entero."
             )
-        ficheros.borrar_fichero_formato(self.raiz, libro, formato)
+        # Al borrar, primero el catálogo: si no se deja, no se ha perdido nada.
         with self.catalogo.escribir() as cx:
             self.catalogo.quitar_formato(cx, id_libro, formato)
+        ficheros.borrar_fichero_formato(self.raiz, libro, formato)
         self._opf(id_libro)
         return True
 
@@ -269,15 +288,57 @@ class Biblioteca:
         libro = self.catalogo.libro(id_libro)
         if not libro:
             raise ErrorCatalogo("Ese libro no existe")
-        ficheros.borrar_carpeta_libro(self.raiz, libro)
         with self.catalogo.escribir() as cx:
             self.catalogo.borrar_libro(cx, id_libro)
+        ficheros.borrar_carpeta_libro(self.raiz, libro)
         return libro["titulo"]
+
+    # ---------------------------------------------------------------- en bloque
+    def renombrar(self, tipo, viejo, nuevo, trabajo=None):
+        """Cambia el nombre de un autor, serie, etiqueta o editorial en todos sus
+        libros; si el nuevo ya existía, los junta. Devuelve cuántos ha tocado."""
+        if tipo != "autores":
+            ids = self.catalogo.renombrar_categoria(tipo, viejo, nuevo)
+            for id_libro in ids:
+                self._opf(id_libro)
+            return len(ids)
+        # El autor va en el nombre de la carpeta: hay que mover libro a libro.
+        nuevo = (nuevo or "").strip()
+        if not nuevo:
+            raise ErrorCatalogo("El nombre nuevo no puede estar vacío")
+        ids = self.catalogo.ids_filtrados(autor=viejo)
+        for paso, (id_libro, libro) in enumerate(self.catalogo.libros_por_ids(ids).items(), 1):
+            if trabajo:
+                if trabajo.cancelar:
+                    break
+                trabajo.paso = paso
+            autores = []
+            for autor in libro["autores"]:
+                autor = nuevo if autor == viejo else autor
+                if autor not in autores:
+                    autores.append(autor)
+            self.guardar_edicion(id_libro, {"autores": autores})
+        return len(ids)
+
+    def cambiar_etiquetas(self, ids, poner=(), quitar=()):
+        """Añade y quita etiquetas a varios libros de golpe."""
+        fuera = {e.lower() for e in quitar}
+        libros = self.catalogo.libros_por_ids(ids)
+        with self.catalogo.escribir() as cx:
+            for id_libro, libro in libros.items():
+                quedan = [e for e in libro["etiquetas"] if e.lower() not in fuera]
+                self.catalogo.guardar_metadatos(cx, id_libro, {"etiquetas": quedan + list(poner)})
+        for id_libro in libros:
+            self._opf(id_libro)
+        return len(libros)
 
     # --------------------------------------------------------------- conversión
     def convertir(self, id_libro, formato_destino, trabajo=None, guardar=True,
                   carpeta_salida=None, origen_formato=None):
         """Convierte un libro a otro formato.
+
+        El Markdown nunca se guarda dentro del libro, así que con él hay que
+        contar siempre con recibir un fichero suelto.
 
         Si `guardar` está puesto, el formato nuevo se queda **dentro del libro**
         (un libro con varios formatos). Si se da `carpeta_salida`, además deja
@@ -344,7 +405,7 @@ class Biblioteca:
             if not destino_final:
                 # Ni se guarda en la biblioteca ni hay carpeta: se deja en un
                 # sitio estable para que la web lo pueda ofrecer de descarga.
-                guardados = ficheros.asegurar_carpeta(Path(tempfile.gettempdir()) / "vidalibre")
+                guardados = Path(tempfile.mkdtemp(prefix="vidalibre-"))
                 destino_final = guardados / f"{base}.{formato_destino}"
                 shutil.copy2(str(temporal), str(destino_final))
 

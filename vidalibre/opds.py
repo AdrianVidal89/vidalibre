@@ -13,7 +13,10 @@ Cada una lleva su propio tipo de contenido, y es lo que mira el lector.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
+from html import unescape
+from urllib.parse import urlencode
 from xml.sax.saxutils import escape, quoteattr
 
 from flask import Blueprint, Response, current_app, request, url_for
@@ -43,6 +46,16 @@ def _catalogo():
 
 def _ahora():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _fecha_atom(valor):
+    try:
+        fecha = datetime.fromisoformat(str(valor).replace("Z", "+00:00"))
+    except ValueError:
+        return _ahora()
+    if fecha.tzinfo is None:
+        fecha = fecha.replace(tzinfo=timezone.utc)
+    return fecha.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _enlace(rel, href, tipo, titulo=None):
@@ -90,7 +103,9 @@ def _entrada_libro(libro):
         "  <entry>",
         f"    <title>{escape(libro['titulo'])}</title>",
         f"    <id>urn:uuid:{escape(libro.get('uuid') or str(libro['id']))}</id>",
-        f"    <updated>{_ahora()}</updated>",
+        # La fecha del libro y no la de ahora: es lo que mira la app de lectura
+        # para saber si tiene que volver a bajárselo.
+        f"    <updated>{_fecha_atom(libro.get('modificado'))}</updated>",
     ]
     for autor in libro["autores"]:
         partes.append(f"    <author><name>{escape(autor)}</name></author>")
@@ -100,10 +115,11 @@ def _entrada_libro(libro):
         partes.append(f"    <dc:language>{escape(idioma)}</dc:language>")
     for etiqueta in libro.get("etiquetas") or []:
         partes.append(f"    <category term={quoteattr(etiqueta)} label={quoteattr(etiqueta)}/>")
-    resumen = libro.get("descripcion") or ""
+    # Va como texto: con el HTML de Calibre dentro, las apps enseñan las etiquetas.
+    resumen = re.sub(r"\s+", " ", unescape(
+        re.sub(r"<[^>]+>", " ", libro.get("descripcion") or ""))).strip()
     if libro.get("serie"):
-        indice = libro.get("indice_serie") or 1
-        resumen = f"{libro['serie']} nº {indice:g}\n\n{resumen}"
+        resumen = f"{libro['serie']} nº {ficheros.indice_de_serie(libro):g}\n\n{resumen}"
     if resumen:
         partes.append(f"    <summary type=\"text\">{escape(resumen[:1200])}</summary>")
 
@@ -118,7 +134,7 @@ def _entrada_libro(libro):
             '    <link rel="http://opds-spec.org/acquisition" '
             f"href={quoteattr(url_for('paginas.descargar', id_libro=libro['id'], formato=formato.lower(), _external=True))} "
             f"type={quoteattr(TIPOS_FICHERO.get(formato, 'application/octet-stream'))} "
-            f'length="{fichero["tamano"]}"/>'
+            f'length="{int(fichero["tamano"] or 0)}"/>'
         )
     partes.append("  </entry>")
     return "\n".join(partes)
@@ -129,10 +145,15 @@ def _libros_feed(titulo, id_feed, **filtros):
     por_pagina = 60
     catalogo = _catalogo()
     libros, total = catalogo.libros(pagina=pagina, por_pagina=por_pagina, **filtros)
-    completos = [catalogo.libro(l["id"]) for l in libros]
+    fichas = catalogo.libros_por_ids([l["id"] for l in libros])
+    completos = [fichas.get(l["id"]) for l in libros]
     enlaces = []
     if pagina * por_pagina < total:
-        enlaces.append(_enlace("next", request.base_url + f"?pagina={pagina + 1}", TIPO_ADQUISICION))
+        # Con lo que ya llevara la dirección (la búsqueda): sin eso, la segunda
+        # página de un resultado era la segunda página de toda la biblioteca.
+        argumentos = {**request.args.to_dict(), "pagina": pagina + 1}
+        enlaces.append(_enlace("next", f"{request.base_url}?{urlencode(argumentos)}",
+                               TIPO_ADQUISICION))
     return _feed(
         id_feed, f"{titulo} ({total})",
         [_entrada_libro(l) for l in completos if l],
@@ -200,7 +221,7 @@ def series():
 
 @catalogo_opds.route("/serie/<path:nombre>")
 def serie(nombre):
-    return _libros_feed(nombre, f"vidalibre:serie:{nombre}", serie=nombre, orden="autor")
+    return _libros_feed(nombre, f"vidalibre:serie:{nombre}", serie=nombre, orden="serie")
 
 
 @catalogo_opds.route("/etiquetas")
@@ -232,4 +253,4 @@ def buscador():
 def resultados():
     consulta = request.args.get("q", "").strip()
     return _libros_feed(f"Búsqueda: {consulta}", f"vidalibre:buscar:{consulta}",
-                        busqueda=consulta or None, orden="titulo")
+                        busqueda=consulta or None, orden="relevancia" if consulta else "titulo")

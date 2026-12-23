@@ -20,7 +20,7 @@ import shutil
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
-from .catalogo import ordenar_autor, ordenar_titulo
+from .catalogo import ErrorCatalogo, ordenar_autor, ordenar_titulo
 
 # Extensiones que aceptamos como libro.
 FORMATOS_ENTRADA = [
@@ -137,6 +137,24 @@ def mover_libro(raiz: Path, ruta_vieja: str, titulo, autor, id_libro, ficheros):
     return nueva_rel, nuevo_base
 
 
+def deshacer_mover(raiz: Path, ruta_nueva, ruta_vieja, base_nueva, ficheros):
+    """Vuelve a dejar la carpeta como estaba, si el catálogo no aceptó el cambio."""
+    raiz = Path(raiz)
+    nueva, vieja = raiz / ruta_nueva, raiz / ruta_vieja
+    if not nueva.is_dir():
+        return
+    for fichero in ficheros:
+        extension = fichero["formato"].lower()
+        renombrado = nueva / f"{base_nueva}.{extension}"
+        original = nueva / f"{fichero['nombre']}.{extension}"
+        if renombrado != original and renombrado.is_file():
+            renombrado.rename(original)
+    if nueva != vieja and not vieja.exists():
+        asegurar_carpeta(vieja.parent)
+        shutil.move(str(nueva), str(vieja))
+        _vaciar_padre(nueva, raiz)
+
+
 def ruta_fichero(raiz: Path, libro, formato):
     """Ruta en disco del fichero de un libro en un formato dado."""
     formato = formato.upper()
@@ -162,8 +180,22 @@ def ruta_portada(raiz: Path, libro):
     return None
 
 
+def indice_de_serie(libro, defecto=1):
+    """El número dentro de la serie. El 0 es un número de verdad (precuelas y
+    volúmenes sueltos) y en Python es falso: con `valor or 1` se volvía un 1."""
+    indice = libro.get("indice_serie")
+    if indice in (None, ""):
+        return defecto
+    indice = float(indice)
+    return int(indice) if indice.is_integer() else indice
+
+
 def guardar_portada(raiz: Path, libro, datos: bytes, ancho_max=1400):
-    """Guarda la portada como `cover.jpg`, reescalada si viene enorme."""
+    """Guarda la portada como `cover.jpg`, reescalada si viene enorme.
+
+    Lo que no sea una imagen se rechaza: antes se escribía tal cual y el libro
+    se quedaba con una portada que no abría nadie.
+    """
     carpeta = asegurar_carpeta(Path(raiz) / libro["ruta"])
     destino = carpeta / "cover.jpg"
     try:
@@ -178,9 +210,10 @@ def guardar_portada(raiz: Path, libro, datos: bytes, ancho_max=1400):
             alto = int(imagen.height * ancho_max / imagen.width)
             imagen = imagen.resize((ancho_max, alto), Image.LANCZOS)
         imagen.save(str(destino), "JPEG", quality=88, optimize=True)
-    except Exception:
-        # Sin Pillow o con una imagen rara: se guarda tal cual llegó.
-        destino.write_bytes(datos)
+    except ImportError:
+        destino.write_bytes(datos)       # sin Pillow se guarda como llegó
+    except Exception as ex:
+        raise ErrorCatalogo("Eso no parece una imagen: no la he puesto de portada.") from ex
     # Si había una cover.jpeg antigua, estorba: la portada buena es cover.jpg.
     for sobra in ("cover.jpeg", "cover.png"):
         try:
@@ -278,9 +311,8 @@ def escribir_opf(raiz: Path, libro, version_programa="Vidalibre"):
         lineas.append(f"        <dc:subject>{af(etiqueta)}</dc:subject>")
     if libro.get("serie"):
         lineas.append(f'        <meta name="calibre:series" content={quoteattr(libro["serie"])}/>')
-        indice = libro.get("indice_serie") or 1
-        indice = int(indice) if float(indice).is_integer() else indice
-        lineas.append(f'        <meta name="calibre:series_index" content="{indice}"/>')
+        lineas.append('        <meta name="calibre:series_index" '
+                      f'content="{indice_de_serie(libro)}"/>')
     if libro.get("valoracion"):
         lineas.append(f'        <meta name="calibre:rating" content="{int(libro["valoracion"])}"/>')
     if libro.get("anadido"):

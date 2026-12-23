@@ -23,7 +23,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-__version__ = "1.1.1"
+__version__ = "2.0.0"
 NOMBRE = "Vidalibre"
 
 
@@ -65,7 +65,7 @@ class Ajustes:
         return self.datos / "temporales"
 
 
-def _barrer_temporales(ajustes, dias=2):
+def barrer_temporales(ajustes, dias=2):
     """Tira los convertidos sueltos de hace días.
 
     Lo que se convierte "para descargármelo" no entra en la biblioteca: se
@@ -118,7 +118,6 @@ def crear_app(ajustes=None):
     )
     app.config["AJUSTES"] = ajustes
     app.config["MAX_CONTENT_LENGTH"] = ajustes.subida_maxima_mb * 1024 * 1024
-    app.config["SECRET_KEY"] = os.environ.get("VIDALIBRE_CLAVE", "vidalibre-local")
     app.config["JSON_AS_ASCII"] = False
     app.config["TEMPLATES_AUTO_RELOAD"] = _bool(os.environ.get("VIDALIBRE_DEPURAR"))
 
@@ -127,7 +126,11 @@ def crear_app(ajustes=None):
             carpeta.mkdir(parents=True, exist_ok=True)
         except OSError:
             pass
-    _barrer_temporales(ajustes)
+    barrer_temporales(ajustes)
+    from . import entrega
+
+    app.config["SECRET_KEY"] = entrega.clave_de_sesion(ajustes)
+    entrega.instalar(app)
 
     catalogo = Catalogo(ajustes.biblioteca)
     app.config["CATALOGO"] = catalogo
@@ -143,10 +146,11 @@ def crear_app(ajustes=None):
     # El diario de lecturas: base aparte del catálogo de Calibre (ver lecturas.py).
     app.config["LECTURAS"] = Registro(ajustes.datos)
 
-    from . import lector_web, lecturas_web, opds, web
+    from . import lector_web, lecturas_web, notas_web, opds, web
 
     app.register_blueprint(web.paginas)
     app.register_blueprint(lector_web.paginas_lector)
     app.register_blueprint(lecturas_web.paginas_lecturas)
+    app.register_blueprint(notas_web.paginas_notas)
     app.register_blueprint(opds.catalogo_opds)
     return app

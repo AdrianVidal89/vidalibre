@@ -4,8 +4,8 @@
     python servidor.py                 # con lo que digan las variables de entorno
     python servidor.py --local         # contra la biblioteca del NAS montada, con Kindle
 
-En el NAS lo arranca gunicorn desde el Dockerfile; esto es para el portátil y
-para desarrollar.
+Es lo mismo en el NAS (lo lanza el Dockerfile) y en el portátil: por debajo
+sirve waitress, un solo proceso con cuatro hilos.
 """
 
 import argparse

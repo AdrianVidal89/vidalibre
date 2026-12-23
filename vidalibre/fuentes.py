@@ -20,11 +20,14 @@ el catálogo abierto de Internet Archive. Eso son datos, no libros.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
+import socket
 import time
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -53,11 +56,51 @@ class ErrorFuente(Exception):
     pass
 
 
-def _traer(url, binario=False, limite=25 * 1024 * 1024):
-    peticion = urllib.request.Request(url, headers={"User-Agent": AGENTE})
+# De donde se descarga, y de ningún sitio más. Las direcciones llegan en un
+# formulario: sin esta lista, cualquiera podía pedirle al servidor que leyera un
+# fichero suyo (`file:///…`) o que husmease en otros aparatos de la casa.
+SITIOS = ("gutenberg.org", "standardebooks.org", "openlibrary.org", "archive.org")
+
+
+def _comprobar_url(url, solo_conocidos=True):
+    partes = urllib.parse.urlparse(url or "")
+    sitio = (partes.hostname or "").lower()
+    if partes.scheme not in ("http", "https") or not sitio:
+        raise ErrorFuente("Esa dirección no es de internet.")
+    if any(sitio == s or sitio.endswith("." + s) for s in SITIOS):
+        return
+    if solo_conocidos:
+        raise ErrorFuente(f"{sitio} no es uno de los catálogos de Vidalibre.")
+    # Las portadas de las recomendaciones pueden venir de cualquier web, pero
+    # nunca de dentro de casa.
     try:
-        with urllib.request.urlopen(peticion, timeout=TIEMPO) as respuesta:
+        direcciones = {d[4][0] for d in socket.getaddrinfo(sitio, partes.port or 443)}
+    except OSError as ex:
+        raise ErrorFuente(f"No encuentro {sitio}.") from ex
+    if not all(ipaddress.ip_address(d.split("%")[0]).is_global for d in direcciones):
+        raise ErrorFuente("Esa dirección es de la red de casa.")
+
+
+class _Desvios(urllib.request.HTTPRedirectHandler):
+    """Una dirección buena puede desviar a otra: se comprueba también."""
+
+    def __init__(self, solo_conocidos):
+        self.solo_conocidos = solo_conocidos
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _comprobar_url(newurl, self.solo_conocidos)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _traer(url, binario=False, limite=25 * 1024 * 1024, solo_conocidos=True):
+    _comprobar_url(url, solo_conocidos)
+    peticion = urllib.request.Request(url, headers={"User-Agent": AGENTE})
+    abridor = urllib.request.build_opener(_Desvios(solo_conocidos))
+    try:
+        with abridor.open(peticion, timeout=TIEMPO) as respuesta:
             datos = respuesta.read(limite + 1)
+    except ErrorFuente:
+        raise
     except Exception as ex:
         raise ErrorFuente(f"No he podido conectar con {urllib.parse.urlparse(url).netloc}: {ex}") from ex
     if len(datos) > limite:
@@ -366,13 +409,17 @@ def buscar_ficha(titulo, autor="", maximo=5, con_sinopsis=True):
         raise ultimo_error
 
     if con_sinopsis:
-        for candidato in salida:
-            candidato["sinopsis"] = sinopsis_de_obra(candidato["clave"])
+        # A la vez: de una en una, con el catálogo lento, eran cinco esperas
+        # seguidas y la pantalla tardaba lo que la suma de todas.
+        with ThreadPoolExecutor(max_workers=5) as hilos:
+            sinopsis = hilos.map(lambda c: sinopsis_de_obra(c["clave"]), salida)
+            for candidato, texto in zip(salida, sinopsis):
+                candidato["sinopsis"] = texto
     return salida
 
 
-def traer_portada(url):
-    datos = _traer(url, binario=True, limite=12 * 1024 * 1024)
+def traer_portada(url, solo_conocidos=True):
+    datos = _traer(url, binario=True, limite=12 * 1024 * 1024, solo_conocidos=solo_conocidos)
     if len(datos) < 2000:
         raise ErrorFuente("La portada que devuelve el catálogo está vacía.")
     return datos

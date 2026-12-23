@@ -241,7 +241,39 @@ CREATE TABLE IF NOT EXISTS preferencias (
     clave TEXT PRIMARY KEY,
     valor TEXT
 );
+CREATE TABLE IF NOT EXISTS anotaciones (
+    id         INTEGER PRIMARY KEY,
+    libro      INTEGER NOT NULL,
+    -- El título va copiado: si un día se borra el libro, lo subrayado se queda.
+    titulo     TEXT NOT NULL DEFAULT '',
+    autores    TEXT NOT NULL DEFAULT '[]',
+    tipo       TEXT NOT NULL,            -- subrayado | marcador
+    capitulo   INTEGER NOT NULL,
+    nombre_capitulo TEXT NOT NULL DEFAULT '',
+    desde      INTEGER NOT NULL DEFAULT 0, -- letras desde el principio del capítulo
+    hasta      INTEGER NOT NULL DEFAULT 0,
+    texto      TEXT NOT NULL DEFAULT '',
+    nota       TEXT NOT NULL DEFAULT '',
+    color      TEXT NOT NULL DEFAULT 'ambar',
+    fraccion   REAL NOT NULL DEFAULT 0,   -- por dónde cae en el libro entero
+    creada     TEXT NOT NULL,
+    actualizada TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS anotaciones_libro ON anotaciones(libro);
+CREATE TABLE IF NOT EXISTS sesiones (
+    libro      INTEGER NOT NULL,
+    dia        TEXT NOT NULL,             -- AAAA-MM-DD
+    segundos   INTEGER NOT NULL DEFAULT 0,
+    palabras   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (libro, dia)
+);
+CREATE INDEX IF NOT EXISTS sesiones_dia ON sesiones(dia);
 """
+
+
+COLORES = ("ambar", "verde", "azul", "rosa")
+# Menos de esto en un día es haber abierto el libro, no haber leído.
+SEGUNDOS_DE_UN_DIA_LEIDO = 60
 
 
 class Registro:
@@ -654,6 +686,194 @@ class Registro:
                 continue
             estados[fila["libro"]] = fila["estado"]
         return estados
+
+    def ids_por_estado(self):
+        """{'leido': {ids de Calibre}, 'leyendo': …}: para filtrar la biblioteca."""
+        estados = {estado: set() for estado in ESTADOS}
+        for fila in self._filas("SELECT DISTINCT o.libro, l.estado FROM lecturas l "
+                                "JOIN obras o ON o.id = l.obra WHERE o.libro IS NOT NULL"):
+            estados[fila["estado"]].add(fila["libro"])
+        return estados
+
+    def al_borrar_libro(self, datos, portada=None):
+        """El libro se va de la biblioteca, pero lo que leíste no se borra.
+
+        Si tenía lecturas, su obra pasa a ser «de fuera», con la ficha y la
+        portada puestas; antes se quedaba apuntando a un libro inexistente y
+        pulsarla en el diario daba un error.
+        """
+        obra = self.obra_de_libro(datos["id"])
+        self._hacer("DELETE FROM aperturas WHERE libro = ?", (datos["id"],))
+        self._hacer("DELETE FROM recomendaciones WHERE libro = ?", (datos["id"],))
+        if not obra:
+            return
+        if not self.lecturas_de(obra["id"]):
+            self._hacer("DELETE FROM obras WHERE id = ?", (obra["id"],))
+            return
+        sinopsis = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", datos.get("descripcion") or "")).strip()
+        nombre = ""
+        if portada:
+            nombre = f"{obra['id']}.jpg"
+            try:
+                (self.portadas / nombre).write_bytes(portada)
+            except OSError:
+                nombre = ""
+        self._hacer("UPDATE obras SET libro = NULL, sinopsis = ?, portada = ? WHERE id = ?",
+                    (sinopsis, nombre, obra["id"]))
+
+    # ------------------------------------------------- subrayados y marcadores
+    @staticmethod
+    def _anotacion(fila):
+        if fila:
+            fila["autores"] = json.loads(fila.get("autores") or "[]")
+        return fila
+
+    def anotaciones(self, id_libro=None, busqueda=""):
+        filas = self._filas("SELECT * FROM anotaciones "
+                            + ("WHERE libro = ? " if id_libro else "")
+                            + "ORDER BY libro, capitulo, desde, id",
+                            (id_libro,) if id_libro else ())
+        aguja = normalizar(busqueda)
+        return [self._anotacion(f) for f in filas
+                if not aguja or aguja in normalizar(f"{f['texto']} {f['nota']} {f['titulo']}")]
+
+    def anotacion(self, id_anotacion):
+        return self._anotacion(self._fila("SELECT * FROM anotaciones WHERE id = ?", (id_anotacion,)))
+
+    def anotar(self, datos_libro, cuerpo):
+        """Guarda un subrayado o un marcador del lector. Lanza ValueError si no vale."""
+        tipo = cuerpo.get("tipo")
+        if tipo not in ("subrayado", "marcador"):
+            raise ValueError("No sé qué es eso.")
+        try:
+            capitulo = max(0, int(cuerpo.get("capitulo") or 0))
+            desde = max(0, int(cuerpo.get("desde") or 0))
+            hasta = max(desde, int(cuerpo.get("hasta") or desde))
+            fraccion = max(0.0, min(1.0, float(cuerpo.get("fraccion") or 0)))
+        except (TypeError, ValueError) as ex:
+            raise ValueError("La posición no es válida.") from ex
+        texto = str(cuerpo.get("texto") or "").strip()[:8000]
+        if tipo == "subrayado" and (not texto or hasta <= desde):
+            raise ValueError("No hay nada subrayado.")
+        color = cuerpo.get("color") if cuerpo.get("color") in COLORES else COLORES[0]
+        ahora = self._ahora()
+        nuevo = self._hacer(
+            "INSERT INTO anotaciones (libro, titulo, autores, tipo, capitulo, nombre_capitulo, "
+            "desde, hasta, texto, nota, color, fraccion, creada, actualizada) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (datos_libro["id"], datos_libro["titulo"],
+             json.dumps(datos_libro["autores"], ensure_ascii=False), tipo, capitulo,
+             str(cuerpo.get("nombre_capitulo") or "")[:300], desde, hasta, texto,
+             str(cuerpo.get("nota") or "").strip()[:8000], color, fraccion, ahora, ahora))
+        return self.anotacion(nuevo)
+
+    def cambiar_anotacion(self, id_anotacion, nota=None, color=None):
+        actual = self.anotacion(id_anotacion)
+        if not actual:
+            return None
+        nota = actual["nota"] if nota is None else str(nota).strip()[:8000]
+        color = color if color in COLORES else actual["color"]
+        self._hacer("UPDATE anotaciones SET nota = ?, color = ?, actualizada = ? WHERE id = ?",
+                    (nota, color, self._ahora(), id_anotacion))
+        return self.anotacion(id_anotacion)
+
+    def borrar_anotacion(self, id_anotacion):
+        self._hacer("DELETE FROM anotaciones WHERE id = ?", (id_anotacion,))
+
+    # ------------------------------------------------------- cuánto se ha leído
+    def apuntar_sesion(self, id_libro, segundos, palabras, dia=None):
+        """Suma un rato de lectura al día de hoy. Lo manda el lector solo."""
+        # Un envío cubre un par de minutos: más que esto es un reloj loco.
+        segundos = max(0, min(900, int(segundos or 0)))
+        palabras = max(0, min(20000, int(palabras or 0)))
+        if not segundos:
+            return
+        self._hacer(
+            "INSERT INTO sesiones (libro, dia, segundos, palabras) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(libro, dia) DO UPDATE SET segundos = segundos + excluded.segundos, "
+            "palabras = palabras + excluded.palabras",
+            (id_libro, (dia or hoy()).isoformat(), segundos, palabras))
+
+    def estadisticas(self, dia=None):
+        """El resumen de los números: racha, calendario, objetivo y años.
+
+        La racha aguanta el día de hoy: si ayer leíste y hoy todavía no, sigue
+        viva hasta que acabe el día. Perderla a las nueve de la mañana no anima
+        a nadie.
+        """
+        dia = dia or hoy()
+        por_dia = {f["dia"]: f for f in self._filas(
+            "SELECT dia, SUM(segundos) AS segundos, SUM(palabras) AS palabras, "
+            "COUNT(DISTINCT libro) AS libros FROM sesiones GROUP BY dia")}
+        leidos = {a_fecha(d) for d, f in por_dia.items() if f["segundos"] >= SEGUNDOS_DE_UN_DIA_LEIDO}
+        leidos.discard(None)
+
+        racha, cursor = 0, dia if dia in leidos else dia - date.resolution
+        while cursor in leidos:
+            racha += 1
+            cursor -= date.resolution
+        mejor = seguidos = 0
+        anterior = None
+        for d in sorted(leidos):
+            seguidos = seguidos + 1 if anterior and (d - anterior).days == 1 else 1
+            mejor, anterior = max(mejor, seguidos), d
+
+        # El calendario: un año justo, de lunes a domingo, en columnas por semana.
+        principio = date.fromordinal(dia.toordinal() - 52 * 7 - dia.weekday())
+        dias, meses, ultimo_mes = [], [], None
+        for n in range((dia - principio).days + 1):
+            d = date.fromordinal(principio.toordinal() + n)
+            minutos = round((por_dia.get(d.isoformat()) or {}).get("segundos", 0) / 60)
+            dias.append({"dia": d.isoformat(), "minutos": minutos,
+                         "nivel": 0 if not minutos else 1 if minutos < 15 else
+                         2 if minutos < 30 else 3 if minutos < 60 else 4})
+            if n % 7 == 0 and d.month != ultimo_mes:
+                meses.append({"semana": n // 7, "mes": d.month})
+                ultimo_mes = d.month
+
+        def suma(desde, campo="segundos"):
+            return sum(f[campo] for clave, f in por_dia.items() if clave >= desde.isoformat())
+
+        terminadas = self._filas(
+            "SELECT l.terminado, o.autores, o.palabras, o.paginas FROM lecturas l "
+            "JOIN obras o ON o.id = l.obra WHERE l.estado = 'leido'")
+        por_mes, por_anio, por_autor = [0] * 12, {}, {}
+        for fila in terminadas:
+            for autor in json.loads(fila["autores"] or "[]")[:1]:
+                por_autor[autor] = por_autor.get(autor, 0) + 1
+            fecha = str(fila["terminado"] or "")
+            if not fecha[:4].isdigit():
+                continue
+            por_anio[int(fecha[:4])] = por_anio.get(int(fecha[:4]), 0) + 1
+            completa = a_fecha(fecha) if len(fecha) >= 10 else None
+            if completa and completa.year == dia.year:
+                por_mes[completa.month - 1] += 1
+
+        este_anio = por_anio.get(dia.year, 0)
+        objetivo = self.objetivo()
+        dia_del_anio = dia.timetuple().tm_yday
+        return {
+            "racha": racha, "mejor_racha": mejor, "hoy_leido": dia in leidos,
+            "minutos_hoy": round(suma(dia) / 60),
+            "minutos_semana": round(suma(date.fromordinal(dia.toordinal() - 6)) / 60),
+            "minutos_anio": round(suma(date(dia.year, 1, 1)) / 60),
+            "dias_leidos": len(leidos),
+            "dias": dias, "meses": meses, "semanas": -(-len(dias) // 7),
+            "por_mes": por_mes,
+            "por_anio": [{"anio": a, "libros": por_anio.get(a, 0)}
+                         for a in range(max(min(por_anio), dia.year - 11), dia.year + 1)]
+            if por_anio else [],
+            "autores": sorted(por_autor.items(), key=lambda p: (-p[1], p[0]))[:8],
+            "anio": dia.year, "este_anio": este_anio, "total": len(terminadas),
+            "objetivo": objetivo,
+            "objetivo_fraccion": min(1.0, este_anio / objetivo) if objetivo else 0,
+            # Por delante (+) o por detrás (−) de lo que tocaría a estas alturas.
+            "objetivo_ventaja": round(este_anio - objetivo * dia_del_anio / 365) if objetivo else 0,
+        }
+
+    def objetivo(self):
+        valor = str(self.preferencia("objetivo") or "")
+        return int(valor) if valor.isdigit() else 0
 
     # --------------------------------------------------------------- aperturas
     def apuntar_apertura(self, id_libro):
