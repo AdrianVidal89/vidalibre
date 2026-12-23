@@ -20,13 +20,13 @@
 {% macro ficha_fuente(libro) %}
 <li class="resultado">
   {% if libro.portada %}
-  <img loading="lazy" src="{{ libro.portada }}" alt="" onerror="this.style.display='none'">
+  <span class="resultado-portada"><img loading="lazy" src="{{ libro.portada }}" alt="" onerror="this.parentNode.style.display='none'"></span>
   {% endif %}
-  <div>
+  <div class="resultado-datos">
     <b>{{ libro.titulo }}</b>
     <span class="autor">{{ libro.autores | join(', ') or 'Autor desconocido' }}</span>
     <span class="origen">{{ libro.fuente_nombre }}{% if libro.idioma %} · {{ libro.idioma }}{% endif %}{% if libro.otro_idioma %} · <b>en otro idioma</b>{% endif %}</span>
-    {% if libro.descripcion %}<p class="explica">{{ libro.descripcion[:220] }}…</p>{% endif %}
+    {% if libro.descripcion %}<p class="explica">{{ libro.descripcion | truncate(220, end='…') }}</p>{% endif %}
     <form method="post" action="{{ url_for('paginas.anadir_de_fuente') }}">
       <input type="hidden" name="fuente" value="{{ libro.fuente }}">
       <input type="hidden" name="id" value="{{ libro.id }}">

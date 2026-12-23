@@ -1,0 +1,9 @@
+/* Las dos familias que se sirven desde casa (licencia OFL, en esta carpeta).
+   Literata: la de los títulos y la de leer. Atkinson Hyperlegible: hecha para
+   quien ve poco, con letras que no se confunden entre sí.
+   `swap`: mientras llegan se lee con la del sistema, nunca en blanco. */
+@font-face { font-family: "Literata"; src: url(fuentes/literata.woff2) format("woff2"); font-weight: 200 900; font-style: normal; font-display: swap; }
+@font-face { font-family: "Literata"; src: url(fuentes/literata-cursiva.woff2) format("woff2"); font-weight: 200 900; font-style: italic; font-display: swap; }
+@font-face { font-family: "Atkinson Hyperlegible"; src: url(fuentes/atkinson.woff2) format("woff2"); font-weight: 400; font-style: normal; font-display: swap; }
+@font-face { font-family: "Atkinson Hyperlegible"; src: url(fuentes/atkinson-cursiva.woff2) format("woff2"); font-weight: 400; font-style: italic; font-display: swap; }
+@font-face { font-family: "Atkinson Hyperlegible"; src: url(fuentes/atkinson-negrita.woff2) format("woff2"); font-weight: 700; font-style: normal; font-display: swap; }

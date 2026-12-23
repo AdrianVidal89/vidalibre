@@ -1,47 +1,84 @@
 {# Una portada de libro. Se usa igual en la rejilla de la biblioteca que en los
    carruseles de la portada, para que un libro se vea siempre igual. #}
-{% macro tarjeta(libro, leido=none, en_marcha=false) %}
-<li class="tarjeta">
-  <a href="{{ url_for('paginas.libro', id_libro=libro.id) }}">
+{% macro tarjeta(libro, leido=none, en_marcha=false, estado=none) %}
+<li class="tarjeta" data-id="{{ libro.id }}">
+  <a href="{{ url_for('lector.leer', id_libro=libro.id) if en_marcha and 'EPUB' in libro.formatos else ficha_url(libro.id) }}">
     <span class="cubierta">
-      <img loading="lazy" src="{{ portada_url(libro, mini=true) }}"
+      <img loading="lazy" decoding="async" src="{{ portada_url(libro, mini=true) }}"
            alt="Portada de {{ libro.titulo }}" width="320" height="480">
-      {% if leido and leido > 0.01 %}
+      {% if estado == 'leido' %}<span class="sello hecho" title="Leído">{{ icono('hecho') }}</span>
+      {% elif estado == 'quiero' %}<span class="sello" title="Quiero leerlo">{{ icono('marcapaginas-lleno') }}</span>{% endif %}
+      {% if leido and leido > 0.01 and estado != 'leido' %}
       <span class="leido" title="Vas por el {{ (leido * 100) | round | int }}%">
-        <i style="width: {{ (leido * 100) | round | int }}%"></i>
+        <i style="transform: scaleX({{ leido | round(3) }})"></i>
       </span>
       {% endif %}
     </span>
-    <span>
+    <span class="rotulo">
       <span class="titulo">{{ libro.titulo }}</span>
       <span class="autor">{{ libro.autores | join(', ') }}</span>
       {% if en_marcha and leido %}
-        <span class="cuanto">{{ (leido * 100) | round | int }}% leído</span>
+        <span class="cuanto">{{ (leido * 100) | round | int }} % leído</span>
       {% endif %}
     </span>
   </a>
-  {% if not (en_marcha and leido) %}
-  {# Fuera del enlace del libro: un enlace no puede ir dentro de otro. #}
+  {% if not en_marcha and (libro.serie or 'EPUB' not in libro.formatos) %}
+  {# Fuera del enlace del libro: un enlace no puede ir dentro de otro. El
+     formato solo se dice cuando no es EPUB, que es cuando importa: sin él
+     no se puede abrir el libro aquí. #}
   <span class="formatos">
-    {% for formato in libro.formatos %}<i>{{ formato }}</i>{% endfor %}
+    {% if 'EPUB' not in libro.formatos %}{% for formato in libro.formatos %}<i>{{ formato }}</i>{% endfor %}{% endif %}
     {% if libro.serie %}<a class="serie" href="{{ url_for('paginas.inicio', serie=libro.serie, orden='serie') }}"
-       title="Ver la saga {{ libro.serie }} en orden">{{ libro.serie }} · {{ libro.indice_serie | round(1) }}</a>{% endif %}
+       title="Ver la saga {{ libro.serie }} en orden">{{ libro.serie }} · {{ indice_de_serie(libro) }}</a>{% endif %}
   </span>
   {% endif %}
 </li>
 {% endmacro %}
 
-{% macro rejilla(libros, lecturas={}) %}
+{% macro rejilla(libros, lecturas={}, estados={}) %}
 <ul class="rejilla">
-  {% for libro in libros %}{{ tarjeta(libro, lecturas.get(libro.id)) }}{% endfor %}
+  {% for libro in libros %}{{ tarjeta(libro, lecturas.get(libro.id), estado=estados.get(libro.id)) }}{% endfor %}
 </ul>
 {% endmacro %}
 
-{% macro carrusel(libros, clase="", lecturas={}) %}
+{% macro carrusel(libros, clase="", lecturas={}, estados={}) %}
 <ul class="carrusel {{ clase }}">
   {% for libro in libros %}
     {{ tarjeta(libro, libro.fraccion if libro.fraccion is defined else lecturas.get(libro.id),
-               en_marcha=(clase == 'en-marcha')) }}
+               en_marcha=(clase == 'en-marcha'), estado=estados.get(libro.id)) }}
   {% endfor %}
 </ul>
+{% endmacro %}
+
+{% macro elegir_orden(orden, con_relevancia=false) %}
+<select data-ir aria-label="Ordenar">
+  {% for clave, etiqueta in ([('relevancia','Lo más parecido')] if con_relevancia else []) + [('reciente','Lo último'), ('titulo','Título'), ('autor','Autor'), ('serie','Serie'), ('valoracion','Valoración'), ('publicacion','Publicación'), ('modificado','Modificado'), ('antiguo','Lo más viejo')] %}
+  <option value="{{ url_for('paginas.inicio', **dict(request.args.to_dict(), orden=clave, pagina=none)) }}"
+          {% if orden == clave %}selected{% endif %}>{{ etiqueta }}</option>
+  {% endfor %}
+</select>
+{% endmacro %}
+
+{# La barra que sale al marcar libros. Los marcados los pone el guion. #}
+{% macro barra_seleccion() %}
+{% if not ajustes.solo_lectura %}
+<form class="seleccion" id="seleccion" method="post" action="{{ url_for('paginas.en_bloque') }}" hidden>
+  <input type="hidden" name="volver" value="{{ request.full_path }}">
+  <b id="cuantos-marcados">0</b>
+  <button type="button" class="suave pequeno" data-marcar-todos>Marcar los de esta página</button>
+  {% if escribe_catalogo %}
+  <span class="en-linea">
+    <input type="text" name="etiqueta" placeholder="Etiqueta" aria-label="Etiqueta" size="12">
+    <button name="que" value="poner-etiqueta">Poner</button>
+    <button name="que" value="quitar-etiqueta" class="suave">Quitar</button>
+  </span>
+  {% endif %}
+  {% if not servidor_remoto %}<button name="que" value="quiero">{{ icono('marcapaginas') }} Quiero leer</button>{% endif %}
+  <span class="en-linea">
+    <select name="formato" aria-label="Formato">{% for f in formatos_salida %}<option value="{{ f }}">{{ f | upper }}</option>{% endfor %}</select>
+    <button formaction="{{ url_for('paginas.convertir_en_bloque') }}">Convertir</button>
+  </span>
+  <button type="button" class="redondo" data-dejar title="Dejar de marcar" aria-label="Dejar de marcar">{{ icono('cerrar') }}</button>
+</form>
+{% endif %}
 {% endmacro %}

@@ -89,7 +89,7 @@
 
   {% if leyendo %}
   {% set dias = ((leyendo.empezado | dias_desde) or 0) + 1 %}
-  <p class="estado-lectura"><i aria-hidden="true">📖</i>
+  <p class="estado-lectura">{{ icono("libro-abierto") }}
     Leyendo desde el <b>{{ leyendo.empezado | fecha }}</b> · día {{ dias }}</p>
   {% if contador and contador.libros and not contador.calibrando %}
   <p class="cruel">Es uno de los <b>~{{ contador.libros }}</b> libros que te quedan.</p>
@@ -117,7 +117,7 @@
 
   {% else %}
   {% if quiero %}
-  <p class="estado-lectura"><i aria-hidden="true">🔖</i> En «Quiero leer»{% if quiero.relectura %}, para releerlo{% endif %}.</p>
+  <p class="estado-lectura">{{ icono("marcapaginas-lleno") }} En «Quiero leer»{% if quiero.relectura %}, para releerlo{% endif %}.</p>
   {% endif %}
   {% if apertura and apertura != hoy %}
   <p class="explica">Lo abriste en el lector por primera vez el {{ apertura | fecha }}.</p>

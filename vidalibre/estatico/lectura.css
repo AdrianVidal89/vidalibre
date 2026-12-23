@@ -11,7 +11,7 @@
   --hueco: 52px;
   --fuente: Georgia, "Iowan Old Style", "Times New Roman", serif;
   --tinta: #1a1a18;
-  --papel: #faf6ee;
+  --papel: #ffffff;
   --apagado: #6f6a60;
   --enlace: #9a5b21;
 }
@@ -126,6 +126,19 @@ body.desplazar #pagina {
 
 /* Las notas al pie y los números de página de la edición estorban al paginar. */
 #pagina .calibre_pb_break, #pagina .pagebreak { display: none !important; }
+
+/* Lo subrayado. El color va por detrás, medio transparente, para que se lea
+   igual en papel blanco que de noche. */
+#pagina mark.sub {
+  color: inherit !important; background: var(--marca, rgba(233, 162, 59, .38)) !important;
+  border-radius: 2px; cursor: pointer; padding: 0; margin: 0;
+}
+mark.sub.verde { --marca: rgba(76, 175, 122, .36); }
+mark.sub.azul { --marca: rgba(91, 155, 216, .38); }
+mark.sub.rosa { --marca: rgba(221, 111, 154, .36); }
+#pagina mark.sub.con-nota { border-bottom: 2px solid var(--enlace); }
+::highlight(encontrado) { background-color: rgba(233, 162, 59, .6); }
+::highlight(voz) { background-color: rgba(233, 162, 59, .28); }
 
 #fin { display: block; width: 1px; height: 1px; }
 

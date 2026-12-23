@@ -1,13 +1,16 @@
 {% extends "base.html" %}
-{% block titulo %}{{ titulo }}{% endblock %}
+{% block titulo %}{{ titulo }} — {{ ajustes.titulo }}{% endblock %}
 {% block contenido %}
+<div class="titulo-barra"><h1>{{ titulo }}</h1><span class="cuantos">{{ elementos | length }} en la biblioteca</span></div>
 <div class="barra">
-  <div class="filtros"><strong>{{ titulo }}</strong><span>{{ elementos | length }} en la biblioteca</span></div>
-  <nav class="ordenar">
+  <nav class="segmentos" aria-label="Estantes">
     {% for clave, datos in categorias.items() %}
-    <a class="chip {% if clave == tipo %}activo{% endif %}" href="{{ url_for('paginas.estantes', tipo=clave) }}">{{ datos[0] }}</a>
+    <a {% if clave == tipo %}aria-current="page"{% endif %} href="{{ url_for('paginas.estantes', tipo=clave) }}">{{ datos[0] }}</a>
     {% endfor %}
   </nav>
+  {% if elementos | length > 12 %}
+  <input type="search" data-filtrar=".estantes > li" placeholder="Filtrar…" aria-label="Filtrar la lista">
+  {% endif %}
 </div>
 <ul class="estantes">
   {% for elemento in elementos %}
@@ -16,7 +19,20 @@
       <span>{% if tipo == 'idiomas' %}{{ elemento.nombre | idioma }}{% else %}{{ elemento.nombre }}{% endif %}</span>
       <i>{{ elemento.libros }}</i>
     </a>
+    {% if tipo != 'idiomas' and escribe_catalogo and not ajustes.solo_lectura %}
+    <details class="renombrar">
+      <summary title="Cambiar el nombre" aria-label="Cambiar el nombre de {{ elemento.nombre }}">{{ icono('editar') }}</summary>
+      <form method="post" action="{{ url_for('paginas.renombrar_estante', tipo=tipo) }}">
+        <input type="hidden" name="viejo" value="{{ elemento.nombre }}">
+        <label>Nombre nuevo <input type="text" name="nuevo" value="{{ elemento.nombre }}" required></label>
+        <p class="explica">Cambia en {{ elemento.libros }} libro{{ '' if elemento.libros == 1 else 's' }}. Si ya hay otro con ese nombre, se juntan.</p>
+        <button class="principal pequeno">Guardar</button>
+      </form>
+    </details>
+    {% endif %}
   </li>
+  {% else %}
+  <li class="vacio">Aquí no hay nada todavía.</li>
   {% endfor %}
 </ul>
 {% endblock %}

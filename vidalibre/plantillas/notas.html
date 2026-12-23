@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% from "_anotaciones.html" import lista_anotaciones with context %}
+{% block titulo %}Cuaderno — {{ ajustes.titulo }}{% endblock %}
+{% block contenido %}
+<div class="titulo-barra">
+  <h1>Cuaderno</h1>
+  <span class="cuantos">{{ total }} anotaci{{ 'ón' if total == 1 else 'ones' }}</span>
+</div>
+<div class="barra">
+  {% include "_pestanas.html" %}
+  {% if total or consulta %}
+  <form class="en-fila" method="get">
+    <input type="search" name="q" value="{{ consulta }}" placeholder="Buscar en lo subrayado…" aria-label="Buscar en lo subrayado">
+    <a class="boton" href="{{ url_for('notas.exportar') }}">{{ icono('bajar') }} Todo en Markdown</a>
+  </form>
+  {% endif %}
+</div>
+{% for libro in libros %}
+<section class="cuaderno-libro">
+  <header>
+    {% if libro.ficha %}<a href="{{ url_for('paginas.libro', id_libro=libro.id) }}"><img loading="lazy" src="{{ portada_url(libro.ficha, mini=true) }}" alt="" width="56" height="84"></a>{% endif %}
+    <div>
+      <h2>{% if libro.ficha %}<a href="{{ url_for('paginas.libro', id_libro=libro.id) }}">{{ libro.titulo }}</a>{% else %}{{ libro.titulo }}{% endif %}</h2>
+      <p>{{ libro.autores | join(', ') }}{% if not libro.ficha %} · ya no está en la biblioteca{% endif %}</p>
+    </div>
+    <a class="boton pequeno" href="{{ url_for('notas.exportar', libro=libro.id) }}">{{ icono('bajar') }} Markdown</a>
+  </header>
+  {{ lista_anotaciones(libro.anotaciones, enlazar=libro.ficha) }}
+</section>
+{% else %}
+<div class="hueco">
+  {{ icono('notas') }}
+  {% if consulta %}<h3>Nada con «{{ consulta }}»</h3><p><a class="boton" href="{{ url_for('notas.cuaderno') }}">Ver todo</a></p>
+  {% else %}<h3>Aquí se junta lo que subrayas</h3>
+  <p>En el lector, selecciona un trozo de texto: puedes subrayarlo en cuatro colores y escribirle una nota.
+    Luego lo tienes todo aquí, y se puede descargar en Markdown.</p>{% endif %}
+</div>
+{% endfor %}
+{% endblock %}

@@ -16,7 +16,20 @@ motor va entero aquí dentro.
   o deslizando, letra, interlineado, márgenes y color a elegir (claro, sepia,
   noche y negro), índice, búsqueda dentro del libro, cuánto queda del capítulo
   y memoria de por dónde ibas, compartida entre el móvil, la tablet y el
-  ordenador.
+  ordenador. En pantallas anchas, **dos hojas a la vez**.
+- **Subrayar y anotar** en cuatro colores, poner **marcadores** y mirar una
+  palabra en el diccionario. Todo se junta en el **Cuaderno**, que se busca y se
+  descarga en Markdown.
+- **Leer en voz alta** con las voces del propio aparato: marca la frase que
+  suena, pasa las páginas sola y se apaga a la hora que le digas.
+- **Leer sin conexión**: un libro se guarda en el móvil y se lee en el tren; al
+  volver a casa manda por dónde ibas. Pide https (ver *Leer sin conexión*).
+- **Buscar mientras escribes** (`Ctrl K` o `/`), sin importar acentos ni el
+  orden de las palabras, y **un libro al azar** cuando no sabes qué leer.
+- **Marcar varios libros** y etiquetarlos, convertirlos o apuntarlos para leer de
+  una vez; **renombrar o juntar** autores, series y etiquetas en toda la biblioteca.
+- **Estadísticas**: racha, minutos al día, calendario del año y objetivo anual.
+- **Revisión**: repetidos, fichas sin portada o sinopsis y ficheros perdidos.
 - **Biblioteca**: arriba, el libro que tienes **a medias**, la fila de
   *continuar leyendo* y lo último que entró. Debajo, **todos los libros**, que
   se pueden **agrupar por género, autor o año** con un toque: al pulsar se
@@ -132,6 +145,25 @@ hechos con prisa.
 Por dónde vas se guarda en `last_read_positions`, una tabla que el propio
 Calibre ya trae para eso: no hay base de datos aparte, y empiezas en el móvil
 y sigues en el ordenador.
+
+Los subrayados se guardan por **las letras que tienen por delante** en el
+capítulo, no por la página, así que caen en su sitio con cualquier tamaño de
+letra y en cualquier pantalla. Al cambiar la letra o girar el móvil se vuelve a
+la misma frase por el mismo sistema. Van en `lecturas.db`, no en Calibre.
+
+En el teclado: flechas o espacio para pasar página, `T` índice, `F` buscar, `N`
+notas, `B` marcador y `V` voz.
+
+### Leer sin conexión
+
+En el lector, **Aa → Guardar para leer sin conexión**. Los navegadores solo lo
+permiten (igual que dejar la pantalla encendida mientras se lee) si la página va
+por **https** o es `localhost`. Entrando por `http://ip-del-nas:8084` el botón
+sale apagado y lo dice; todo lo demás funciona igual. Para tenerlo hay que poner
+delante un proxy con certificado: el *proxy inverso* que traen los NAS, Caddy o
+`tailscale serve`.
+
+Lo guardado vive en ese navegador. Los subrayados nuevos sí necesitan conexión.
 
 ## Sincronizar la lectura con el Kobo y el Kindle
 
@@ -262,13 +294,30 @@ vidalibre/
   puente.py       los cambios que el portátil le pide al NAS
   servicio.py     las operaciones completas (subir, editar, convertir, enviar)
   web.py          las pantallas
+  lecturas.py     el diario, las anotaciones y los ratos de lectura
+  lecturas_web.py las pantallas del diario
+  notas_web.py    subrayados, cuaderno y estadísticas
+  entrega.py      compresión, caché y cabeceras de seguridad
+  limpieza.py     deja las sinopsis de fuera sin nada peligroso
   lector_web.py   las pantallas del lector
   opds.py         el catálogo para las apps de lectura
 ```
 
+En el navegador: `vidalibre.js` (las pantallas), `lector.js` con
+`lector-notas.js`, `lector-voz.js` y `lector-guardar.js`, y `obrero.js`, que es
+el que atiende cuando no hay red.
+
+**Pruebas.** Crean su propia biblioteca de mentira; no tocan la de verdad:
+
+```bash
+pip install -r requirements.txt pytest
+python -m pytest tests
+python tests/muestra.py /tmp/biblioteca 40    # una biblioteca de prueba para trastear
+```
+
 Cuatro decisiones que explican el resto:
 
-1. **No hay base de datos propia.** El catálogo es el `metadata.db` de Calibre,
+1. **El catálogo no es una base de datos propia.** Es el `metadata.db` de Calibre,
    tal cual. Se puede volver a Calibre-Web en cualquier momento sin migrar
    nada, y Calibre de escritorio sigue viendo la biblioteca igual.
 2. **Los disparadores del catálogo llaman a funciones que pone Calibre**
@@ -284,7 +333,9 @@ Cuatro decisiones que explican el resto:
 Vidalibre usa el mismo aspecto que el resto de las aplicaciones de casa: base
 neutra y oscura, **ámbar solo en los acentos**, claro u oscuro siguiendo al
 sistema (con interruptor manual en la cabecera), tarjetas grandes y navegación
-abajo en el móvil. Es una sola hoja de estilo escrita a mano
+abajo en el móvil; en el ordenador, un menú a la izquierda. Los títulos van en
+**Literata**, letra de libro, y todas las tipografías se sirven desde casa, sin
+pedir nada a Google. Es una sola hoja de estilo escrita a mano
 (`estatico/estilo.css`): la primera mitad es la base común y la segunda, lo
 propio de los libros. Nada de frameworks.
 
@@ -311,6 +362,8 @@ Tres reglas que se notan y conviene no romper:
 | «Esto se hace en la biblioteca de casa» | estás en la copia del ordenador, que no escribe el catálogo: ese cambio se hace en el NAS |
 | Enchufo el lector y no sale | tiene que estar la copia **del ordenador** (`vidalibre`, puerto 8484): el NAS no ve los cables USB. Si sale «hay un lector enchufado sin abrir», pulsa *Conectar el lector* |
 | Cambio la portada y sigo viendo la vieja | no debería pasar ya: la dirección de la portada lleva marca de versión. Si pasa, recarga sin caché |
+| «Guardar para leer sin conexión» sale apagado | has entrado por http: ver *Leer sin conexión* |
+| La voz no suena o suena mal | la pone el aparato: en Linux hace falta `speech-dispatcher` con una voz en español |
 
 ## Licencia y de dónde sale
 

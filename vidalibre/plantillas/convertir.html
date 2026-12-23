@@ -17,6 +17,7 @@
     <label>Qué hago con el resultado
       <select name="destino">
         <option value="biblioteca">guardarlo en cada libro</option>
+        <option value="descarga">tenerlo para descargar</option>
         {% if ajustes.modo == 'local' %}<option value="carpeta">dejarlo en una carpeta</option>{% endif %}
       </select>
     </label>
@@ -58,6 +59,7 @@
       Saltarse los que ya tienen ese formato</label>
   </fieldset>
 
+  <p class="explica">El Markdown no se guarda en la biblioteca: queda en Trabajos, para descargarlo.</p>
   <div class="acciones">
     <button class="principal">Poner en cola</button>
     <span class="explica">Se convierten de uno en uno para no ahogar la memoria del NAS.</span>

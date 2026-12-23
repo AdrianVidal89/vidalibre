@@ -6,8 +6,13 @@
   "scope": "../",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#0d1726",
-  "theme_color": "#132742",
+  "shortcuts": [
+    { "name": "Lecturas", "url": "../lecturas" },
+    { "name": "Sorpréndeme", "url": "../sorpresa" },
+    { "name": "Guardados sin conexión", "url": "../sin-conexion" }
+  ],
+  "background_color": "#111315",
+  "theme_color": "#111315",
   "icons": [
     { "src": "icono-180.png", "sizes": "180x180", "type": "image/png" },
     { "src": "icono-512.png", "sizes": "512x512", "type": "image/png" },

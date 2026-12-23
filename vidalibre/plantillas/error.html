@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block titulo %}{{ titulo }} — {{ ajustes.titulo }}{% endblock %}
+{% block contenido %}
+<div class="hueco">
+  {{ icono('libro-abierto') }}
+  <h1>{{ titulo }}</h1>
+  <p>{{ texto }}</p>
+  <p><a class="boton principal" href="{{ url_for('paginas.inicio') }}">Ir a la biblioteca</a></p>
+</div>
+{% endblock %}

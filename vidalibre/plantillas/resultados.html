@@ -1,49 +1,64 @@
 {% extends "base.html" %}
-{% from "_rejilla.html" import rejilla %}
+{% from "_rejilla.html" import rejilla, elegir_orden, barra_seleccion with context %}
 {% block titulo %}{{ ajustes.titulo }} — {{ total }} libros{% endblock %}
 {% block contenido %}
 <div class="titulo-barra">
-  <h1>Buscando en la biblioteca</h1>
+  <h1>{% if request.args.get('q') %}«{{ request.args.get('q') }}»{% elif chips | length == 1 %}{{ chips[0].texto }}{% elif chips %}Libros elegidos{% else %}Todos los libros{% endif %}</h1>
   <span class="cuantos">{{ total }} libro{{ '' if total == 1 else 's' }}</span>
 </div>
 
 <div class="barra">
   <div class="filtros">
     {% for chip in chips %}
-      <a class="chip quitar" href="{{ chip.url }}">{{ chip.texto }} <b>×</b></a>
+      <a class="chip quitar" href="{{ chip.url }}">{{ chip.texto }} {{ icono('cerrar') }}</a>
     {% endfor %}
-    <a class="chip" href="{{ url_for('paginas.inicio') }}">quitar todo</a>
+    {% if chips | length > 1 %}<a class="chip" href="{{ url_for('paginas.inicio') }}">quitar todo</a>{% endif %}
   </div>
   <div class="ordenar">
-    {% for formato in formatos %}
-      <a class="chip {% if request.args.get('formato') == formato.nombre %}activo{% endif %}"
-         href="{{ url_for('paginas.inicio', **dict(request.args.to_dict(), formato=formato.nombre, pagina=1)) }}">{{ formato.nombre }} <i>{{ formato.libros }}</i></a>
-    {% endfor %}
-    <select onchange="location = this.value" aria-label="Ordenar por">
-      {% for clave, etiqueta in [('reciente','Lo último'), ('titulo','Título'), ('autor','Autor'), ('serie','Serie'), ('publicacion','Publicación'), ('modificado','Modificado'), ('antiguo','Lo más viejo')] %}
-      <option value="{{ url_for('paginas.inicio', **dict(request.args.to_dict(), orden=clave, pagina=1)) }}"
-              {% if orden == clave %}selected{% endif %}>{{ etiqueta }}</option>
+    {% if con_diario %}
+    <select data-ir aria-label="Estado de lectura">
+      <option value="{{ url_for('paginas.inicio', **dict(request.args.to_dict(), estado=none, pagina=none, todo=1)) }}">Leídos y sin leer</option>
+      {% for clave, nombre in ESTADOS_FILTRO.items() %}
+      <option value="{{ url_for('paginas.inicio', **dict(request.args.to_dict(), estado=clave, pagina=none)) }}"
+              {% if request.args.get('estado') == clave %}selected{% endif %}>{{ nombre }}</option>
       {% endfor %}
     </select>
+    {% endif %}
+    {% if formatos | length > 1 or request.args.get('formato') %}
+    <select data-ir aria-label="Formato">
+      <option value="{{ url_for('paginas.inicio', **dict(request.args.to_dict(), formato=none, pagina=none, todo=1)) }}">Cualquier formato</option>
+      {% for formato in formatos %}
+      <option value="{{ url_for('paginas.inicio', **dict(request.args.to_dict(), formato=formato.nombre, pagina=none)) }}"
+              {% if request.args.get('formato') == formato.nombre %}selected{% endif %}>{{ formato.nombre }} ({{ formato.libros }})</option>
+      {% endfor %}
+    </select>
+    {% endif %}
+    {{ elegir_orden(orden, con_relevancia=request.args.get('q')) }}
+    {% if libros and not ajustes.solo_lectura %}<button type="button" class="suave" data-seleccionar>Seleccionar</button>{% endif %}
   </div>
 </div>
 
 {% if libros %}
-  {{ rejilla(libros, lecturas) }}
+  {{ rejilla(libros, lecturas, estados) }}
   {% if paginas_totales > 1 %}
-  <nav class="paginacion">
+  <nav class="paginacion" aria-label="Páginas">
     {% if pagina > 1 %}
-      <a class="boton suave" href="{{ url_for('paginas.inicio', **dict(request.args.to_dict(), pagina=pagina-1)) }}">← Anteriores</a>
+      <a class="boton" href="{{ url_for('paginas.inicio', **dict(request.args.to_dict(), pagina=pagina-1)) }}">{{ icono('atras') }} Anteriores</a>
     {% endif %}
     <span>Página {{ pagina }} de {{ paginas_totales }}</span>
     {% if pagina < paginas_totales %}
-      <a class="boton suave" href="{{ url_for('paginas.inicio', **dict(request.args.to_dict(), pagina=pagina+1)) }}">Siguientes →</a>
+      <a class="boton" href="{{ url_for('paginas.inicio', **dict(request.args.to_dict(), pagina=pagina+1)) }}">Siguientes {{ icono('adelante') }}</a>
     {% endif %}
   </nav>
   {% endif %}
 {% else %}
-  <p class="vacio">No hay ningún libro que cumpla eso.
-    <a href="{{ url_for('paginas.inicio') }}">Ver toda la biblioteca</a> o
-    <a href="{{ url_for('paginas.subir') }}">subir uno nuevo</a>.</p>
+  <div class="hueco">
+    {{ icono('buscar') }}
+    <h3>No hay ningún libro que cumpla eso</h3>
+    <p><a class="boton" href="{{ url_for('paginas.inicio') }}">Ver toda la biblioteca</a>
+      {% if request.args.get('q') %}<a class="boton" href="{{ url_for('paginas.descubrir', q=request.args.get('q')) }}">Buscarlo en internet</a>{% endif %}
+      <a class="boton" href="{{ url_for('paginas.subir') }}">Subir uno</a></p>
+  </div>
 {% endif %}
+{{ barra_seleccion() }}
 {% endblock %}

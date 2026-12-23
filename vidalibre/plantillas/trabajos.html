@@ -17,7 +17,7 @@
       {% for resultado in trabajo.resultados[:50] %}
       <li>
         {% if resultado.libro %}<a href="{{ url_for('paginas.libro', id_libro=resultado.libro) }}">{{ resultado.texto }}</a>
-        {% elif resultado.descarga %}<a href="{{ url_for('paginas.descargar_resultado', id_trabajo=trabajo.id, nombre=resultado.descarga) }}">⬇ {{ resultado.texto }}</a>
+        {% elif resultado.descarga %}<a href="{{ url_for('paginas.descargar_resultado', id_trabajo=trabajo.id, nombre=resultado.descarga) }}">{{ icono("bajar") }} {{ resultado.texto }}</a>
         {% else %}{{ resultado.texto }}{% endif %}
       </li>
       {% endfor %}

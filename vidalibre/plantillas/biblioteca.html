@@ -1,21 +1,18 @@
 {% extends "base.html" %}
-{% from "_rejilla.html" import carrusel %}
+{% from "_rejilla.html" import carrusel, barra_seleccion with context %}
 {% block titulo %}{{ ajustes.titulo }}{% endblock %}
 {% block contenido %}
 
 {% if destacado %}
+{% set a_medias = destacado.fraccion and destacado.fraccion > 0.01 %}
 <section class="escaparate">
+  {# El fondo es la propia cubierta, muy desenfocada: cada libro trae su color. #}
+  <img class="ambiente" src="{{ portada_url(destacado, mini=true) }}" alt="" aria-hidden="true">
   <a class="cubierta" href="{{ url_for('paginas.libro', id_libro=destacado.id) }}">
-    <img src="{{ portada_url(destacado) }}" alt="Portada de {{ destacado.titulo }}">
-    {% if destacado.fraccion and destacado.fraccion > 0.01 %}
-    <span class="leido"><i style="width: {{ (destacado.fraccion * 100) | round | int }}%"></i></span>
-    {% endif %}
+    <img src="{{ portada_url(destacado, ancho=2) }}" alt="Portada de {{ destacado.titulo }}">
   </a>
   <div>
-    <p class="encima">
-      {% if destacado.fraccion and destacado.fraccion > 0.01 %}Lo que tienes a medias
-      {% else %}Lo último que has añadido{% endif %}
-    </p>
+    <p class="encima">{{ 'Sigue por donde ibas' if a_medias else 'Lo último que has añadido' }}</p>
     <h1>{{ destacado.titulo }}</h1>
     <p class="autores">
       {% for autor in destacado.autores %}
@@ -23,23 +20,32 @@
       {% endfor %}
     </p>
     <p class="apuntes">
-      {% if destacado.publicado %}<span><b>{{ destacado.publicado | fecha('%Y') }}</b></span>{% endif %}
-      {% if destacado.serie %}<span>{{ destacado.serie }} · nº <b>{{ destacado.indice_serie | round(1) }}</b></span>{% endif %}
-      {% if destacado.formatos %}<span><b>{{ destacado.formatos | join(' · ') }}</b></span>{% endif %}
-      {% if destacado.fraccion and destacado.fraccion > 0.01 %}
-      <span>vas por el <b>{{ (destacado.fraccion * 100) | round | int }}%</b></span>{% endif %}
+      {% if destacado.publicado | fecha %}<span>{{ destacado.publicado | fecha('%Y') }}</span>{% endif %}
+      {% if destacado.serie %}<span>{{ destacado.serie }} · nº {{ indice_de_serie(destacado) }}</span>{% endif %}
     </p>
     {% if destacado.descripcion %}
     <div class="resumen">{{ destacado.descripcion | sin_html }}</div>
     {% endif %}
+    {% if a_medias %}
+    <div class="avance"><span class="progreso"><i style="transform: scaleX({{ destacado.fraccion | round(3) }})"></i></span>
+      <b>{{ (destacado.fraccion * 100) | round | int }} %</b></div>
+    {% endif %}
     <div class="acciones">
       <a class="boton principal grande" href="{{ url_for('lector.leer', id_libro=destacado.id) }}">
-        {% if destacado.fraccion and destacado.fraccion > 0.01 %}Seguir leyendo{% else %}Empezar a leer{% endif %}
+        {{ icono('libro-abierto') }} {{ 'Seguir leyendo' if a_medias else 'Empezar a leer' }}
       </a>
-      <a class="boton" href="{{ url_for('paginas.libro', id_libro=destacado.id) }}">Ver la ficha</a>
+      <a class="boton grande" href="{{ url_for('paginas.libro', id_libro=destacado.id) }}">Ver la ficha</a>
     </div>
   </div>
 </section>
+{% endif %}
+
+{% if con_diario and total %}
+<nav class="accesos" aria-label="Por estado de lectura">
+  {% for clave, nombre in ESTADOS_FILTRO.items() if clave != 'abandonado' %}
+  <a class="chip" href="{{ url_for('paginas.inicio', estado=clave) }}">{{ nombre }}</a>
+  {% endfor %}
+</nav>
 {% endif %}
 
 {% if empezados %}
@@ -53,13 +59,14 @@
 <section class="estante">
   <div class="estante-cabeza">
     <h2>Lo último que has añadido</h2>
-    <a href="{{ url_for('paginas.inicio', orden='reciente') }}">Verlos todos →</a>
+    <a href="{{ url_for('paginas.inicio', todo=1, orden='reciente') }}">Verlos todos {{ icono('adelante') }}</a>
   </div>
   {{ carrusel(recientes) }}
 </section>
 {% endif %}
 
-<section class="estante" id="catalogo" data-catalogo>
+<section class="estante" id="catalogo" data-catalogo="{{ url_for('paginas.catalogo_parcial') }}">
   {% include "_catalogo.html" %}
 </section>
+{{ barra_seleccion() }}
 {% endblock %}

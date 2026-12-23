@@ -19,7 +19,7 @@
 
   var AJUSTES_POR_DEFECTO = {
     tam: 20, inter: 1.62, margen: 26, fuente: "serif",
-    tema: "claro", alineacion: "justify", modo: "paginas"
+    tema: "claro", alineacion: "justify", modo: "paginas", hojas: "auto"
   };
   var TEMAS = {
     claro: { papel: "#ffffff", tinta: "#1b1b1b", apagado: "#767169", enlace: "#9a5b21" },
@@ -28,6 +28,8 @@
     negro: { papel: "#000000", tinta: "#b4b1ab", apagado: "#726f6a", enlace: "#d9a05f" }
   };
   var FUENTES = {
+    literata: '"Literata", Georgia, serif',
+    atkinson: '"Atkinson Hyperlegible", system-ui, sans-serif',
     serif: 'Georgia, "Iowan Old Style", "Times New Roman", serif',
     sans: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
     libro: "inherit"
@@ -36,8 +38,13 @@
   var ajustes = cargarAjustes();
   var estado = {
     capitulo: 0, pagina: 0, paginas: 1, paso: 0,
-    documento: null, cargando: false, ancla: ""
+    documento: null, cargando: false
   };
+  // Lo que se le engancha desde los otros ficheros (notas y voz).
+  var avisos = { capitulo: [], pagina: [], toque: [] };
+  function avisar(que, dato) {
+    return avisos[que].some(function (f) { return f(dato) === true; });
+  }
 
   // ------------------------------------------------------------- ajustes
   function cargarAjustes() {
@@ -57,6 +64,8 @@
   function aplicarAjustes() {
     var tema = TEMAS[ajustes.tema] || TEMAS.claro;
     document.body.dataset.tema = ajustes.tema;
+    document.body.classList.toggle("dos-hojas", dosHojas());
+    document.body.classList.toggle("de-corrido", ajustes.modo === "desplazar");
     var meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", tema.papel);
 
@@ -89,32 +98,61 @@
   // ------------------------------------------------------------ capítulos
   function cargarCapitulo(numero, destino) {
     if (numero < 0 || numero >= inicio.capitulos || estado.cargando) return;
+    destino = destino || {};
+    if (numero === estado.capitulo && estado.documento && !destino.recargar) {
+      colocar(destino);              // ya está abierto: no hace falta pedirlo
+      return;
+    }
     estado.cargando = true;
-    estado.destino = destino || {};
+    estado.destino = destino;
+    estado.documento = null;         // hasta que llegue, no hay posición que guardar
     cargando.hidden = false;
-    marco.src = BASE + "pagina/" + numero;
+    cargando.classList.remove("roto");
     estado.capitulo = numero;
+    // `replace` y no `src`: si no, cada capítulo es un paso en el historial y
+    // para salir del libro había que darle a «atrás» veinte veces.
+    marco.contentWindow.location.replace(BASE + "pagina/" + numero);
   }
 
   marco.addEventListener("load", function () {
-    var doc = marco.contentDocument;
-    if (!doc || !doc.getElementById("pagina")) return;
-    estado.documento = doc;
+    if (!estado.cargando) return;
+    var doc = null;
+    try { doc = marco.contentDocument; } catch (e) {}
+    // El marco vacío del principio también avisa, y en algún navegador tarde.
+    if (doc && doc.URL === "about:blank") return;
     estado.cargando = false;
+    if (!doc || !doc.getElementById("pagina")) {
+      // La red o el servidor han fallado: se dice y se puede reintentar. Antes
+      // se quedaba la rueda girando para siempre.
+      cargando.classList.add("roto");
+      return;
+    }
+    estado.documento = doc;
     aplicarAjustes();
     engancharDocumento(doc);
-    // Dos vueltas: la segunda cuando ya han cargado las imágenes, que es
-    // cuando el número de páginas es el de verdad.
     medir();
     colocar(estado.destino || {});
     // Si se ha llegado pasando de página, cuenta como lectura; si es un
     // salto (índice, búsqueda), apuntarLectura lo descarta por grande.
     apuntarLectura();
-    marco.contentWindow.addEventListener("load", function () { medir(true); });
-    setTimeout(function () { medir(true); }, 350);
+    // Las letras propias llegan un poco después y cambian el reparto.
+    if (doc.fonts && doc.fonts.ready) doc.fonts.ready.then(function () {
+      if (doc === estado.documento) medir(true);
+    });
     cargando.hidden = true;
+    avisar("capitulo", doc);
     prefetch(estado.capitulo + 1);
   });
+
+  document.getElementById("reintentar").addEventListener("click", function () {
+    cargarCapitulo(estado.capitulo, estado.destino || {});
+  });
+
+  // Dos páginas a la vez, como un libro abierto, si la pantalla da para ello.
+  function dosHojas() {
+    if (ajustes.modo === "desplazar" || ajustes.hojas === "una") return false;
+    return ajustes.hojas === "dos" ? window.innerWidth >= 700 : window.innerWidth >= 1080;
+  }
 
   function prefetch(numero) {
     if (numero < 0 || numero >= inicio.capitulos) return;
@@ -135,10 +173,13 @@
     }
     var anchoVisible = doc.documentElement.clientWidth;
     var altoVisible = doc.documentElement.clientHeight;
-    var fraccion = conservar && estado.paginas > 1 ? estado.pagina / estado.paginas : null;
+    // Al cambiar la letra o girar el móvil se vuelve a la misma FRASE, no al
+    // mismo tanto por ciento, que en un capítulo largo son páginas de más.
+    var ancla = conservar ? caracterVisible() : null;
+    var columnas = dosHojas() ? 2 : 1;
 
     pagina.style.width = anchoVisible + "px";
-    pagina.style.columnWidth = (anchoVisible - ajustes.margen * 2) + "px";
+    pagina.style.columnWidth = (anchoVisible / columnas - ajustes.margen * 2) + "px";
     // Cuánto hay que correr la cinta para cambiar de página: el ancho de una
     // columna MÁS el hueco entre columnas, que juntos suman exactamente el
     // ancho de la pantalla. Sumarle el hueco otra vez (el error que tenía
@@ -151,7 +192,9 @@
     // defecto que delata a los lectores hechos con prisa.
     var estiloCuerpo = marco.contentWindow.getComputedStyle(doc.body);
     var altoLinea = parseFloat(estiloCuerpo.lineHeight) || (ajustes.tam * ajustes.inter);
-    var arriba = 30;                       // aire de arriba (y sitio bajo la barra)
+    // Aire de arriba. Si la pantalla es alta, el justo para que la barra no
+    // tape el título del capítulo; en una bajita, cada línea cuenta.
+    var arriba = altoVisible > 640 ? 62 : 30;
     var abajo = Math.max(22 + 26, altoPie() + 10);   // aire + sitio para el pie
     var disponible = altoVisible - arriba - abajo;
     var lineas = Math.max(3, Math.floor(disponible / altoLinea));
@@ -166,18 +209,128 @@
     // está, se recurre al ancho desbordado.
     var paginas;
     if (fin) {
-      paginas = Math.round((fin.offsetLeft - ajustes.margen) / estado.paso) + 1;
+      var columna = Math.round((fin.offsetLeft - ajustes.margen) / (estado.paso / columnas));
+      paginas = Math.floor(columna / columnas) + 1;
     } else {
       paginas = Math.round(pagina.scrollWidth / estado.paso);
     }
     estado.paginas = Math.max(1, paginas);
-    if (fraccion !== null) estado.pagina = Math.min(estado.paginas - 1, Math.round(fraccion * estado.paginas));
     irA(Math.min(estado.pagina, estado.paginas - 1), false);
+    if (ancla !== null) irACaracter(ancla);
+  }
+
+  // ----------------------------------------------- posiciones dentro del texto
+  // Un sitio del capítulo se nombra por las letras que tiene por delante: vale
+  // igual con cualquier tamaño de letra y en cualquier pantalla.
+  function hilos() {
+    var doc = estado.documento;
+    return doc.createTreeWalker(doc.getElementById("pagina"), 4 /* solo texto */);
+  }
+  function caracterDe(nodo, dentro) {
+    var pagina = estado.documento.getElementById("pagina");
+    if (!pagina.contains(nodo)) return null;
+    var rango = estado.documento.createRange();
+    rango.setStart(pagina, 0);
+    rango.setEnd(nodo, dentro);
+    return rango.toString().length;
+  }
+  function rangoDe(desde, hasta) {
+    var paseo = hilos(), nodo, van = 0, rango = null;
+    while ((nodo = paseo.nextNode())) {
+      var largo = nodo.data.length;
+      if (!rango && desde < van + largo) {
+        rango = estado.documento.createRange();
+        rango.setStart(nodo, Math.max(0, desde - van));
+      }
+      if (rango && hasta <= van + largo) { rango.setEnd(nodo, hasta - van); return rango; }
+      van += largo;
+    }
+    return null;
+  }
+  // La primera letra que se ve en la pantalla.
+  function caracterVisible() {
+    var doc = estado.documento;
+    if (!doc || estado.pagina === 0 && ajustes.modo !== "desplazar") return null;
+    var paseo = hilos(), nodo, van = 0, rango = doc.createRange();
+    while ((nodo = paseo.nextNode())) {
+      var largo = nodo.data.length;
+      if (nodo.data.trim()) {
+        rango.selectNodeContents(nodo);
+        var cajas = rango.getClientRects(), ultima = cajas[cajas.length - 1];
+        if (ultima && seVe(ultima)) {
+          // Dentro del párrafo, por mitades: la primera letra que ya se ve.
+          var a = 0, b = largo - 1;
+          while (a < b) {
+            var medio = (a + b) >> 1;
+            rango.setStart(nodo, medio); rango.setEnd(nodo, medio + 1);
+            var caja = rango.getClientRects()[0];
+            if (caja && !seVe(caja)) a = medio + 1; else b = medio;
+          }
+          return van + a;
+        }
+      }
+      van += largo;
+    }
+    return null;
+  }
+  // «Se ve o viene después»: ni en páginas anteriores ni por encima.
+  function seVe(caja) {
+    if (ajustes.modo === "desplazar") return caja.bottom > 4;
+    return caja.right - origen().left > estado.pagina * estado.paso + 2;
+  }
+  // Dónde está el principio del capítulo ahora mismo. Se mide en vez de
+  // echar cuentas con la página, porque a medio pasar aún no ha llegado.
+  function origen() {
+    return estado.documento.getElementById("pagina").getBoundingClientRect();
+  }
+  function irACaracter(numero, animar) {
+    var rango = rangoDe(numero, numero + 1);
+    if (!rango) return;
+    var caja = rango.getClientRects()[0] || rango.getBoundingClientRect();
+    if (ajustes.modo === "desplazar") {
+      var rollo = desplazador();
+      rollo.scrollTop += caja.top - 8;
+      pintarEstado();
+    } else irA(Math.floor((caja.left - origen().left + 1) / estado.paso), animar === true);
+  }
+
+  // Marca un momento lo encontrado, para que el ojo sepa dónde mirar.
+  function señalar(desde, hasta) {
+    var ventana = marco.contentWindow, rango = rangoDe(desde, hasta);
+    if (!rango || !ventana.Highlight || !ventana.CSS.highlights) return;
+    ventana.CSS.highlights.set("encontrado", new ventana.Highlight(rango));
+    setTimeout(function () {
+      try { ventana.CSS.highlights.delete("encontrado"); } catch (e) {}
+    }, 2600);
+  }
+  function plegar(texto) {
+    // Letra por letra, para que las posiciones sigan valiendo.
+    return texto.replace(/[^\x00-\x7f]/g, function (c) {
+      var simple = c.normalize("NFD").charAt(0);
+      return simple || c;
+    }).toLowerCase();
+  }
+  function irATexto(texto, fraccion) {
+    var todo = plegar(estado.documento.getElementById("pagina").textContent);
+    var aguja = plegar(texto), cerca = fraccion * todo.length, mejor = -1, n = -1;
+    while ((n = todo.indexOf(aguja, n + 1)) >= 0) {
+      if (mejor < 0 || Math.abs(n - cerca) < Math.abs(mejor - cerca)) mejor = n;
+    }
+    if (mejor < 0) return false;
+    irACaracter(mejor);
+    señalar(mejor, mejor + aguja.length);
+    return true;
   }
 
   function colocar(destino) {
     var doc = estado.documento;
     if (!doc) return;
+    if (typeof destino.caracter === "number") {
+      irACaracter(destino.caracter);
+      if (destino.hasta > destino.caracter) señalar(destino.caracter, destino.hasta);
+      return;
+    }
+    if (destino.texto && irATexto(destino.texto, destino.fraccion || 0)) return;
     if (destino.ancla) {
       var objetivo = doc.getElementById(destino.ancla) ||
                      doc.querySelector('[name="' + destino.ancla + '"]');
@@ -185,7 +338,7 @@
         if (ajustes.modo === "desplazar") {
           objetivo.scrollIntoView();
         } else {
-          irA(Math.floor(objetivo.getBoundingClientRect().left / estado.paso) + estado.pagina, false);
+          irA(Math.floor((objetivo.getBoundingClientRect().left - origen().left + 1) / estado.paso), false);
         }
         return;
       }
@@ -226,9 +379,55 @@
     pintarEstado();
     if (animar !== false) apuntarLectura();
     guardarPosicion();
+    avisar("pagina");
   }
 
+  // ----------------------------------------------------------------- saltos
+  // Quien salta (índice, búsqueda, nota, barra) suele querer volver: se guarda
+  // de dónde venía y se ofrece un rato.
+  var volver = document.getElementById("volver");
+  var vuelta = null, relojVuelta = null;
+  function saltar(capitulo, destino) {
+    if (estado.documento) {
+      vuelta = { capitulo: estado.capitulo, fraccion: fraccionCapitulo(), caracter: caracterVisible() };
+      volver.hidden = false;
+      clearTimeout(relojVuelta);
+      relojVuelta = setTimeout(function () { volver.hidden = true; }, 15000);
+    }
+    cerrarPaneles();
+    cargarCapitulo(capitulo, destino);
+  }
+  volver.addEventListener("click", function () {
+    volver.hidden = true;
+    if (!vuelta) return;
+    cargarCapitulo(vuelta.capitulo, vuelta.caracter === null ? { fraccion: vuelta.fraccion } : { caracter: vuelta.caracter });
+  });
+  function irAFraccionDelLibro(f) {
+    var lista = inicio.fracciones || [], n = 0;
+    while (n + 1 < lista.length && lista[n + 1] <= f) n++;
+    var trozo = ((inicio.palabras_capitulo || [])[n] || 0) / (inicio.palabras || 1);
+    saltar(n, { fraccion: trozo ? Math.max(0, Math.min(1, (f - lista[n]) / trozo)) : 0 });
+  }
+  function nombreCapitulo(numero) {
+    var nombre = "";
+    (inicio.indice || []).forEach(function (e) { if (e.capitulo <= numero) nombre = e.titulo; });
+    return nombre;
+  }
+  var deslizador = document.getElementById("deslizador");
+  deslizador.addEventListener("input", function () {
+    var f = deslizador.value / 1000, lista = inicio.fracciones || [], n = 0;
+    while (n + 1 < lista.length && lista[n + 1] <= f) n++;
+    deslizador.dataset.moviendo = "1";
+    document.getElementById("estado-izq").textContent = nombreCapitulo(n) || "Capítulo " + (n + 1);
+    document.getElementById("estado-der").textContent = Math.round(f * 100) + "%";
+  });
+  deslizador.addEventListener("change", function () {
+    delete deslizador.dataset.moviendo;
+    irAFraccionDelLibro(deslizador.value / 1000);
+  });
+
   function siguiente() {
+    if (!estado.documento) return;
     if (ajustes.modo === "desplazar") {
       var ventana = marco.contentWindow;
       if (ventana.scrollY + ventana.innerHeight * 1.5 >= estado.documento.body.scrollHeight) {
@@ -242,6 +441,7 @@
   }
 
   function anterior() {
+    if (!estado.documento) return;
     if (ajustes.modo === "desplazar") {
       var ventana = marco.contentWindow;
       if (ventana.scrollY <= 4) return cargarCapitulo(estado.capitulo - 1, { ultima: true });
@@ -325,6 +525,9 @@
     // la marca de antes y se mide todo junto en el siguiente movimiento.
     if (leidas >= 0 && minutos < 2 / 60) return;
     ultimaMarca = nueva;
+    // Para las estadísticas cuenta el rato con el libro en la mano, aunque se
+    // vuelva atrás; con más de cinco minutos sin tocar nada, ya no se sabe.
+    sumarSesion(Math.min(minutos, 5) * 60, leidas > 0 && leidas <= 1500 ? leidas : 0);
     if (leidas <= 0 || leidas > 1500) return;           // atrás o un salto
     if (minutos > 8) return;                            // se fue a otra cosa
     var ppm = leidas / minutos;
@@ -332,6 +535,43 @@
     velocidad.palabras = velocidad.palabras * 0.98 + leidas;
     velocidad.minutos = velocidad.minutos * 0.98 + minutos;
     try { localStorage.setItem("vidalibre:velocidad", JSON.stringify(velocidad)); } catch (e) {}
+  }
+
+  // ---------------------------------------------------------- rato de lectura
+  // Se manda cada dos minutos y al salir. Lo que no se pudo mandar (sin red)
+  // se queda guardado y sale con lo siguiente.
+  var CLAVE_SESION = "vidalibre:sesion:" + inicio.id;
+  var sesion = { segundos: 0, palabras: 0 };
+  function sumarSesion(segundos, palabras) {
+    sesion.segundos += segundos; sesion.palabras += palabras;
+    if (sesion.segundos >= 120) enviarSesion(false);
+  }
+  function enviarSesion(alSalir) {
+    if (inicio.solo_lectura || sesion.segundos < 5) return;
+    var lote = { segundos: Math.round(sesion.segundos), palabras: Math.round(sesion.palabras) };
+    sesion = { segundos: 0, palabras: 0 };
+    var cuerpo = JSON.stringify(lote);
+    if (alSalir && navigator.onLine !== false && navigator.sendBeacon) {
+      navigator.sendBeacon(inicio.sesion, new Blob([cuerpo], { type: "application/json" }));
+      return;
+    }
+    fetch(inicio.sesion, { method: "POST", credentials: "same-origin", keepalive: true,
+      headers: { "Content-Type": "application/json" }, body: cuerpo })
+      .then(function (r) { if (!r.ok) throw r.status; })
+      .catch(function () {
+        try {
+          var viejo = JSON.parse(localStorage.getItem(CLAVE_SESION) || "{}");
+          localStorage.setItem(CLAVE_SESION, JSON.stringify({
+            segundos: Math.min(900, (viejo.segundos || 0) + lote.segundos), palabras: (viejo.palabras || 0) + lote.palabras }));
+        } catch (e) {}
+      });
+  }
+  function recuperarSesion() {
+    try {
+      var pendiente = JSON.parse(localStorage.getItem(CLAVE_SESION) || "null");
+      localStorage.removeItem(CLAVE_SESION);
+      if (pendiente && pendiente.segundos) { sesion.segundos += pendiente.segundos; sesion.palabras += pendiente.palabras; }
+    } catch (e) {}
   }
 
   function textoTiempo(palabras) {
@@ -403,7 +643,9 @@
 
   function pintarEstado() {
     var fraccion = fraccionLibro();
-    document.getElementById("progreso").style.width = (fraccion * 100).toFixed(1) + "%";
+    if (deslizador.dataset.moviendo) return;
+    deslizador.value = Math.round(fraccion * 1000);
+    deslizador.style.setProperty("--va", (fraccion * 100).toFixed(1) + "%");
     var quedan = palabrasQuedan();
     document.getElementById("estado-izq").textContent =
       ajustes.modo === "desplazar"
@@ -412,36 +654,70 @@
     document.getElementById("estado-der").textContent =
       Math.round(fraccion * 100) + "% · " +
       (quedan.capitulo / palabrasPorMinuto() >= 1 ? "quedan " + textoTiempo(quedan.capitulo) + " del capítulo" : "acabas el capítulo");
-    var titulo = document.getElementById("titulo-capitulo");
-    var entradas = inicio.indice || [];
-    var nombre = "";
-    for (var i = 0; i < entradas.length; i++) {
-      if (entradas[i].capitulo <= estado.capitulo) nombre = entradas[i].titulo; else break;
-    }
-    titulo.textContent = nombre;
+    document.getElementById("titulo-capitulo").textContent = nombreCapitulo(estado.capitulo);
     pintarPie();
   }
 
+  // Por si no hay red, la última posición se apunta también en el navegador, y
+  // se manda en cuanto se pueda.
+  var CLAVE_POSICION = "vidalibre:posicion:" + inicio.id;
   var guardadoPendiente = null;
+  var ultimaEnviada = "";
   function guardarPosicion(ahora) {
     if (guardadoPendiente) clearTimeout(guardadoPendiente);
+    guardadoPendiente = null;
+    // Sin texto en pantalla no se sabe por dónde se va: guardar aquí era
+    // mandar un cero y perder el sitio.
+    if (!estado.documento || inicio.solo_lectura) return;
     var enviar = function () {
+      if (!estado.documento) return;
       var cuerpo = JSON.stringify({
         posicion: "c" + estado.capitulo + ":" + fraccionCapitulo().toFixed(4),
         fraccion: fraccionLibro()
       });
-      if (ahora && navigator.sendBeacon) {
-        navigator.sendBeacon(BASE + "posicion", new Blob([cuerpo], { type: "application/json" }));
+      if (cuerpo === ultimaEnviada) return;
+      if (ahora && navigator.onLine !== false && navigator.sendBeacon &&
+          navigator.sendBeacon(BASE + "posicion", new Blob([cuerpo], { type: "application/json" }))) {
+        ultimaEnviada = cuerpo;
+        recordarPosicion(cuerpo, false);
         return;
       }
-      fetch(BASE + "posicion", {
-        method: "POST", credentials: "same-origin",
-        headers: { "Content-Type": "application/json" }, body: cuerpo
-      }).catch(function () {});
+      mandarPosicion(cuerpo);
     };
     if (ahora) return enviar();
     guardadoPendiente = setTimeout(enviar, 1500);
   }
+
+  function mandarPosicion(cuerpo) {
+    ultimaEnviada = cuerpo;
+    return fetch(BASE + "posicion", {
+      method: "POST", credentials: "same-origin", keepalive: true,
+      headers: { "Content-Type": "application/json" }, body: cuerpo
+    }).then(function (r) {
+      if (!r.ok) throw r.status;
+      recordarPosicion(cuerpo, false);
+    }).catch(function () {
+      ultimaEnviada = "";
+      recordarPosicion(cuerpo, true);
+    });
+  }
+  function recordarPosicion(cuerpo, sinMandar) {
+    var dato = JSON.parse(cuerpo);
+    dato.t = Date.now(); dato.sinMandar = sinMandar;
+    try { localStorage.setItem(CLAVE_POSICION, JSON.stringify(dato)); } catch (e) {}
+  }
+  function posicionRecordada() {
+    try { return JSON.parse(localStorage.getItem(CLAVE_POSICION) || "null"); } catch (e) { return null; }
+  }
+  function posicionPendiente() {
+    var dato = posicionRecordada();
+    return dato && dato.sinMandar ? { posicion: dato.posicion, fraccion: dato.fraccion } : null;
+  }
+  window.addEventListener("online", function () {
+    var pendiente = posicionPendiente();
+    if (pendiente) mandarPosicion(JSON.stringify(pendiente));
+    recuperarSesion();
+  });
 
   // --------------------------------------------------------------- gestos
   function engancharDocumento(doc) {
@@ -452,17 +728,18 @@
       if (enlace) {
         if (enlace.dataset.capitulo !== undefined) {
           evento.preventDefault();
-          cargarCapitulo(parseInt(enlace.dataset.capitulo, 10), { ancla: enlace.dataset.ancla });
+          saltar(parseInt(enlace.dataset.capitulo, 10), { ancla: enlace.dataset.ancla });
           return;
         }
         if ((enlace.getAttribute("href") || "").charAt(0) === "#") {
           evento.preventDefault();
-          colocar({ ancla: enlace.getAttribute("href").slice(1) });
+          saltar(estado.capitulo, { ancla: enlace.getAttribute("href").slice(1) });
           return;
         }
         return; // enlace de fuera: que lo abra el navegador
       }
       if (String(doc.getSelection())) return;   // está seleccionando texto
+      if (avisar("toque", evento)) return;      // era un subrayado
       var ancho = doc.documentElement.clientWidth;
       var x = evento.clientX;
       if (x < ancho * 0.28) anterior();
@@ -481,11 +758,19 @@
       var dx = toque.clientX - inicioToque.x;
       var dy = toque.clientY - inicioToque.y;
       inicioToque = null;
+      if (String(doc.getSelection())) return;   // estirando una selección
       if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.6 && ajustes.modo !== "desplazar") {
         evento.preventDefault();
         if (dx < 0) siguiente(); else anterior();
       }
     });
+
+    // Las imágenes que llegan tarde cambian el número de páginas.
+    doc.addEventListener("load", function (evento) {
+      if (evento.target.tagName !== "IMG") return;
+      clearTimeout(window._porImagen);
+      window._porImagen = setTimeout(function () { if (doc === estado.documento) medir(true); }, 120);
+    }, true);
 
     doc.addEventListener("keydown", teclado);
     if (ajustes.modo === "desplazar") {
@@ -499,13 +784,19 @@
   }
 
   function teclado(evento) {
-    if (evento.target && /input|textarea/i.test(evento.target.tagName)) return;
+    if (evento.target && /input|textarea|select/i.test(evento.target.tagName || "")) return;
+    if (evento.ctrlKey || evento.metaKey || evento.altKey) return;
+    // El espacio sobre un botón es pulsarlo, no pasar página.
+    if (evento.key === " " && evento.target.closest && evento.target.closest("button")) return;
     switch (evento.key) {
       case "ArrowRight": case "PageDown": case " ": siguiente(); evento.preventDefault(); break;
       case "ArrowLeft": case "PageUp": anterior(); evento.preventDefault(); break;
       case "Escape": cerrarPaneles(); break;
       case "f": case "F": abrirPanel("buscar"); evento.preventDefault(); break;
       case "t": case "T": abrirPanel("indice"); evento.preventDefault(); break;
+      case "n": case "N": abrirPanel("notas"); evento.preventDefault(); break;
+      case "b": case "B": document.getElementById("marcador").click(); evento.preventDefault(); break;
+      case "v": case "V": document.getElementById("voz").click(); evento.preventDefault(); break;
     }
   }
   document.addEventListener("keydown", teclado);
@@ -541,8 +832,7 @@
   });
   document.querySelectorAll("[data-ir]").forEach(function (boton) {
     boton.addEventListener("click", function () {
-      cerrarPaneles();
-      cargarCapitulo(parseInt(boton.dataset.ir, 10), { ancla: boton.dataset.ancla });
+      saltar(parseInt(boton.dataset.ir, 10), { ancla: boton.dataset.ancla });
     });
   });
 
@@ -557,10 +847,18 @@
   document.querySelectorAll("[data-fijar]").forEach(function (boton) {
     boton.addEventListener("click", function () {
       var valor = boton.dataset.valor;
+      if (boton.dataset.fijar === "modo") {
+        if (ajustes.modo === valor || !estado.documento) return;
+        var ibaPor = fraccionCapitulo(), letra = caracterVisible();   // antes de cambiar
+        ajustes.modo = valor;
+        guardarAjustes(); aplicarAjustes();
+        cargarCapitulo(estado.capitulo, 
+          letra === null ? { fraccion: ibaPor, recargar: true } : { caracter: letra, recargar: true });
+        return;
+      }
       ajustes[boton.dataset.fijar] = isNaN(parseFloat(valor)) ? valor : parseFloat(valor);
       guardarAjustes(); aplicarAjustes();
-      if (boton.dataset.fijar === "modo") cargarCapitulo(estado.capitulo, { fraccion: estado.paginas > 1 ? estado.pagina / (estado.paginas - 1) : 0 });
-      else medir(true);
+      medir(true);
     });
   });
 
@@ -579,12 +877,12 @@
         datos.resultados.forEach(function (resultado) {
           var li = document.createElement("li");
           var boton = document.createElement("button");
-          boton.innerHTML = "<b>" + (resultado.titulo || ("Capítulo " + (resultado.capitulo + 1))) +
-                            "</b><span></span>";
-          boton.querySelector("span").textContent = resultado.fragmento;
+          var rotulo = document.createElement("b"), trozo = document.createElement("span");
+          rotulo.textContent = resultado.titulo || ("Capítulo " + (resultado.capitulo + 1));
+          trozo.textContent = resultado.fragmento;
+          boton.append(rotulo, trozo);
           boton.addEventListener("click", function () {
-            cerrarPaneles();
-            cargarCapitulo(resultado.capitulo, { fraccion: resultado.posicion });
+            saltar(resultado.capitulo, { fraccion: resultado.posicion, texto: texto });
           });
           li.appendChild(boton);
           lista.appendChild(li);
@@ -609,15 +907,44 @@
 
   window.addEventListener("resize", function () {
     clearTimeout(window._remedir);
-    window._remedir = setTimeout(function () { medir(true); }, 250);
+    window._remedir = setTimeout(function () { aplicarAjustes(); medir(true); }, 250);
   });
-  window.addEventListener("pagehide", function () { guardarPosicion(true); });
+  // Los márgenes de fuera de la hoja, en pantallas anchas, también pasan página.
+  document.body.addEventListener("click", function (evento) {
+    if (evento.target !== document.body) return;
+    if (evento.clientX < window.innerWidth / 2) anterior(); else siguiente();
+  });
+  window.addEventListener("pagehide", function () { apuntarLectura(); enviarSesion(true); guardarPosicion(true); });
   document.addEventListener("visibilitychange", function () {
-    if (document.visibilityState === "hidden") guardarPosicion(true);
-    else ultimaMarca = null;   // el rato fuera no cuenta como lectura
+    if (document.visibilityState === "hidden") {
+      guardarPosicion(true);
+      if (ultimaMarca) sumarSesion(Math.min((Date.now() - ultimaMarca.t) / 1000, 300), 0);
+      enviarSesion(true);
+      ultimaMarca = null;
+    } else {
+      ultimaMarca = null;      // el rato fuera no cuenta como lectura
+      apuntarLectura();
+      pantallaEncendida();
+    }
   });
 
+  // Que la pantalla no se apague a mitad de página (solo lo dejan con https).
+  function pantallaEncendida() {
+    if (navigator.wakeLock) navigator.wakeLock.request("screen").catch(function () {});
+  }
+
+  // Lo que usan los ficheros de notas y de voz.
+  window.Lector = {
+    inicio: inicio, estado: estado, ajustes: ajustes, marco: marco, avisos: avisos, base: BASE,
+    caracterDe: caracterDe, rangoDe: rangoDe, irACaracter: irACaracter, seVe: seVe,
+    caracterVisible: caracterVisible, saltar: saltar, siguiente: siguiente, cargarCapitulo: cargarCapitulo,
+    fraccionLibro: fraccionLibro, nombreCapitulo: nombreCapitulo, abrirPanel: abrirPanel,
+    cerrarPaneles: cerrarPaneles, mostrarBarras: mostrarBarras
+  };
+
   // --------------------------------------------------------------- arranque
+  recuperarSesion();
+  pantallaEncendida();
   aplicarAjustes();
   if (typeof inicio.capitulo_inicial === "number") {
     var pedida = parseInt(new URLSearchParams(location.search).get("pag") || "", 10);
@@ -625,11 +952,18 @@
     mostrarBarras();
     return;
   }
-  var guardada = (inicio.posicion || "").match(/^c(\d+):([\d.]+)$/);
-  if (guardada) {
-    cargarCapitulo(parseInt(guardada[1], 10), { fraccion: parseFloat(guardada[2]) });
-  } else {
-    estado.destino = {};
+  // Lo leído sin conexión y aún sin mandar es más nuevo que lo de casa.
+  var pendiente = posicionPendiente();
+  if (pendiente) mandarPosicion(JSON.stringify(pendiente));
+  // Y si esta página ha salido de lo guardado en el aparato, la posición que
+  // trae es la del día que se guardó: manda la que se recuerda aquí.
+  var recordada = posicionRecordada();
+  var buena = pendiente || (recordada && recordada.t > inicio.generado ? recordada : inicio);
+  var guardada = (buena.posicion || "").match(/^c(\d+):([\d.]+)$/);
+  if (!/[?&]nota=\d/.test(location.search)) {      // de eso se encargan las notas
+    if (guardada && parseInt(guardada[1], 10) < inicio.capitulos) {
+      cargarCapitulo(parseInt(guardada[1], 10), { fraccion: parseFloat(guardada[2]) });
+    } else cargarCapitulo(0, {});
   }
   mostrarBarras();
 })();

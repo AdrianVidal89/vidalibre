@@ -9,7 +9,8 @@
    cursivas, los versos ni las tablas que trae la edición. #}
 {% for hoja in cap.hojas %}<link rel="stylesheet" href="{{ hoja }}">{% endfor %}
 {% if cap.estilos %}<style>{{ cap.estilos|safe }}</style>{% endif %}
-<link rel="stylesheet" href="{{ url_for('static', filename='lectura.css') }}">
+<link rel="stylesheet" href="{{ estatico('fuentes.css') }}">
+<link rel="stylesheet" href="{{ estatico('lectura.css') }}">
 </head>
 <body class="{{ cap.clase }}">
 <div id="pagina">
